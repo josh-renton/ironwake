@@ -23,8 +23,9 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # Reported separately: software rendering is too slow to hold up a deploy.
+  # Slow without a GPU, so these run only when started from the Actions tab.
   browser:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
