@@ -46,6 +46,8 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
   const rooms = new Map()
   const server = createServer((req, res) => {
     if (req.url === '/healthz') return res.end('ok')
+    // Render provides the deployed commit, which lets CI recognize a finished deploy.
+    if (req.url === '/version') return res.end(process.env.RENDER_GIT_COMMIT || 'development')
     if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
     if (vite) return vite.middlewares(req, res)
     return serveDist(req, res)

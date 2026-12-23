@@ -46,7 +46,7 @@ node scripts/check-deployment.mjs https://YOUR-SERVICE.onrender.com
 
 The check loads the browser assets, joins two temporary players to a fresh private room, verifies that their clocks advance and checks that they agree on the result. It leaves existing matches alone.
 
-[Free services](https://render.com/docs/free) sleep after 15 minutes of inactivity, so the first visit can take about a minute. Pushes to the linked branch that change game code trigger a deploy. Deploys and restarts end live matches. Keep the service at one instance until match state is shared across servers.
+[Free services](https://render.com/docs/free) sleep after 15 minutes of inactivity, so the first visit can take about a minute. [GitHub Actions](.github/workflows/ci.yml) tests every push to `main`, starts a deploy and plays a match on the live service. It needs the service's deploy hook in the `RENDER_DEPLOY_HOOK_URL` repository secret. Deploys and restarts end live matches. Keep the service at one instance until match state is shared across servers.
 
 ## Command your forces
 

@@ -3,10 +3,28 @@ import assert from 'node:assert/strict'
 import { on, once } from 'node:events'
 import { WebSocket } from 'ws'
 
-const url = process.argv[2]
+const [url, commit] = process.argv.slice(2)
 if (!URL.canParse(url) || !/^https?:\/\//i.test(url)) {
-  console.error('Usage: node scripts/check-deployment.mjs <http-or-https-url>')
+  console.error('Usage: node scripts/check-deployment.mjs <http-or-https-url> [expected-commit]')
   process.exit(2)
+}
+
+// The old version keeps serving until a new deploy is ready.
+if (commit) {
+  const deadline = Date.now() + 15 * 60_000
+  let live
+  while (live !== commit) {
+    if (Date.now() > deadline) {
+      console.error(`Expected ${commit}, but the service is running ${live}. Check the deploy log in Render.`)
+      process.exit(1)
+    }
+    if (live !== undefined) await new Promise(resolve => setTimeout(resolve, 10_000))
+    try {
+      const res = await fetch(new URL('/version', url), { signal: AbortSignal.timeout(30_000) })
+      live = res.ok ? (await res.text()).trim() : `an older version (HTTP ${res.status})`
+    } catch (error) { live = `unreachable (${error.message})` }
+  }
+  console.log('Deployed commit', commit)
 }
 
 // Give a sleeping service time to start. Use the final origin after HTTPS redirects.

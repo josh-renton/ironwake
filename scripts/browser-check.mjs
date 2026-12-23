@@ -8,7 +8,7 @@ server.listen(0,'127.0.0.1')
 await once(server,'listening')
 const url='http://127.0.0.1:'+server.address().port
 const executablePath=process.env.CHROME_PATH
-const browser=await chromium.launch({...(executablePath?{executablePath}:{channel:'chrome'})})
+const browser=await chromium.launch({args:['--enable-unsafe-swiftshader'],...(executablePath?{executablePath}:{channel:'chrome'})})
 const errors=[]
 async function player(viewport={width:1280,height:800}) {
   // Separate contexts keep each player's stored seat and battlefield apart.
