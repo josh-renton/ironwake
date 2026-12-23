@@ -107,7 +107,7 @@ test('weapon roles respect air, ground and armor', () => {
   g.updateVision()
   g.fire(lancer, walker)
   g.advanceShells(1)
-  approx(walker.hp, DEFS.walker.hp - DEFS.lancer.damage * 2)
+  approx(walker.hp, DEFS.walker.hp - DEFS.lancer.damage * 2 * 0.85)
 })
 
 for (const map of Object.values(MAPS)) {

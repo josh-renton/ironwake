@@ -9,7 +9,7 @@ import {
   CircleDot as dot, Siren as siren, Mouse as mouse, Trophy as trophy, Scan as scan, ChevronsDown as rank,
   FlaskConical as research, ChevronDown as down, Wind as wind, Check as check, Lock as lock, Power as toggle
 } from 'lucide'
-import { DEFS, BUILD, TRAIN, TECH, RANKS, researchSpeed } from '../shared/defs.js'
+import { DEFS, BUILD, FACTIONS, TECH, RANKS, roster, maxShield, researchSpeed } from '../shared/defs.js'
 
 export const $=s=>document.querySelector(s)
 const icons={users,settings,pause,help,timer,crosshair,volume,mute,plus,minus,locate,mountain,expand,shrink,box,move,stop,repair,reclaim,attackMove,patrol,rally,cancel,hammer,factory,layers,controls,close,play,restart,copy,radio,exit,globe,arrow,keyboard,shield,dot,siren,mouse,trophy,scan,rank,research,down,wind,check,lock,toggle}
@@ -86,6 +86,7 @@ function intel(u,d){
 
 function renderSystems(state,force){
   const {snap}=state,{tech}=snap,r=snap.resources,box=$('#systems'),button=$('#tech')
+  $('#mission span').textContent=FACTIONS[snap.factions[state.team]].short+' · Destroy the enemy Commander'
   button.querySelector('span').textContent='Tech '+roman[tech.tier]
   button.querySelector('b').textContent=tech.researching?Math.floor(tech.progress*100)+'%':''
   button.classList.toggle('active',!!state.panel)
@@ -151,10 +152,10 @@ export function renderHUD(state,view,force=false){
   const mobile=list.some(a=>DEFS[a.kind].speed),combat=list.some(a=>DEFS[a.kind].damage)
   const book=leader?'build':fab?'train':null
   const page=book?state.page[book]:0
-  const cards=book?(leader?BUILD:TRAIN).slice(page*PAGE,page*PAGE+PAGE):[]
+  const cards=book?(leader?BUILD:roster(snap.factions[state.team])).slice(page*PAGE,page*PAGE+PAGE):[]
   const converters=list.filter(a=>a.kind==='converter')
-  const panel=[state.team,list.map(a=>a.id),u?.progress===1,mode,!!fab?.queue.length,page,snap.tech.tier,one?[u.rank,u.kills]:'',converters.map(a=>a.enabled)].join('/')
-  const images=view.portraits[state.team]
+  const panel=[state.team,snap.factions[state.team],list.map(a=>a.id),u?.progress===1,mode,!!fab?.queue.length,page,snap.tech.tier,one?[u.rank,u.kills]:'',converters.map(a=>a.enabled)].join('/')
+  const images=view.images(state.team,snap.factions[state.team])
   if(force||panel!==lastPanel){
     lastPanel=panel
     $('#tooltip').hidden=true
@@ -163,7 +164,7 @@ export function renderHUD(state,view,force=false){
       portrait.innerHTML=title('scan','Selection')+'<div class="hint">Click a unit or drag a box to select a group.</div>'
     }else{
       portrait.innerHTML='<button id="selection-focus" data-tip="Center camera on selection"><img id="hero" alt=""><div><strong>'+ (one?d.name:list.length+' units')+'</strong><em></em></div></button>'+
-        '<div class="statline">'+icon('plus')+'<b></b><small></small>'+(one&&u.kind==='commander'?key('F'):'')+'</div><div id="hpbar" class="meter"><span></span></div>'
+        '<div class="statline">'+icon('plus')+'<b></b><small></small><i id="shield" data-tip="Shield · Recharges after six seconds without damage"></i>'+(one&&u.kind==='commander'?key('F'):'')+'</div><div id="hpbar" class="meter"><span></span></div>'
       $('#hero').src=images[u.kind]
     }
     if(cards.length&&(!one||u.progress===1)){
@@ -189,6 +190,8 @@ export function renderHUD(state,view,force=false){
     const hp=list.reduce((a,b)=>a+b.hp,0),max=list.reduce((a,b)=>a+DEFS[b.kind].hp,0)
     $('.statline b').textContent=fmt(hp)
     $('.statline small').textContent='/ '+fmt(max)
+    const full=list.reduce((a,b)=>a+maxShield(snap.factions[state.team],b.kind),0)
+    $('#shield').textContent=full?'+'+fmt(list.reduce((a,b)=>a+b.shield,0)):''
     $('#hpbar span').style.width=(100*hp/max)+'%'
     $('#hpbar span').style.background=hp/max>.5?'':hp/max>.25?'var(--gold)':'#ff785f'
     $('#selected em').textContent=!one?'Selected':u.progress<1?'Building '+Math.floor(100*u.progress)+'%':

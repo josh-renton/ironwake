@@ -1,4 +1,4 @@
-import { BUILD, TRAIN, DEFS, TECH, RANKS, canBuild, researchSpeed } from './defs.js'
+import { BUILD, DEFS, TECH, RANKS, FACTIONS, SHIELD_DELAY, isFaction, swap, roster, maxShield, canBuild, researchSpeed } from './defs.js'
 import { MAPS } from './map.js'
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
@@ -36,7 +36,8 @@ function gridFor(map) {
     x: (i % COLS + 0.5) * TILE, z: (Math.floor(i / COLS) + 0.5) * TILE,
   }))
   const terrain = Uint8Array.from(cells, p => +map.blocked(p.x, p.z, clearance))
-  const result = { COLS, ROWS, CELLS, cells, terrain }
+  const water = Uint8Array.from(cells, p => +map.blocked(p.x, p.z, clearance, true))
+  const result = { COLS, ROWS, CELLS, cells, terrain, water }
   terrainMaps.set(map, result)
   return result
 }
@@ -52,40 +53,42 @@ class Navigation {
   }
 
   update(units) {
-    const { COLS, ROWS, cells, terrain } = this.field
+    const { COLS, ROWS, cells, terrain, water } = this.field
     this.version++
-    this.diagonals = new Map()
+    this.diagonals = [new Map(), new Map()]
     this.obstacles = units.filter(u => !DEFS[u.kind].speed)
-    this.grid = terrain.slice()
+    // Wheels and tracks use the first grid, hovercraft the second.
+    this.grids = [terrain.slice(), water.slice()]
     for (const u of this.obstacles) {
       const r = DEFS[u.kind].radius + clearance
       for (let z = Math.max(0, Math.floor((u.z - r) / TILE)); z < ROWS && z * TILE <= u.z + r; z++) {
         for (let x = Math.max(0, Math.floor((u.x - r) / TILE)); x < COLS && x * TILE <= u.x + r; x++) {
           const i = z * COLS + x
-          if (distance(cells[i], u) <= r) this.grid[i] = 1
+          if (distance(cells[i], u) <= r) this.grids[0][i] = this.grids[1][i] = 1
         }
       }
     }
   }
 
-  clear(p, radius) {
-    return !this.map.blocked(p.x, p.z, radius) && !this.obstacles.some(b =>
+  clear(p, radius, hover = false) {
+    return !this.map.blocked(p.x, p.z, radius, hover) && !this.obstacles.some(b =>
       (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < (DEFS[b.kind].radius + radius) ** 2)
   }
 
-  line(a, b, radius, margin = 0.16) {
+  line(a, b, radius, margin = 0.16, hover = false) {
     const steps = Math.ceil(distance(a, b) * 2.5)
     for (let i = 1; i <= steps; i++) {
       const q = i / steps
-      if (!this.clear({ x: a.x + (b.x - a.x) * q, z: a.z + (b.z - a.z) * q }, radius + margin)) return false
+      if (!this.clear({ x: a.x + (b.x - a.x) * q, z: a.z + (b.z - a.z) * q }, radius + margin, hover)) return false
     }
     return true
   }
 
   path(u, goal) {
-    const radius = DEFS[u.kind].radius
-    if (DEFS[u.kind].air || this.line(u, goal, radius)) return [goal]
-    const { grid, prev, front } = this
+    const { radius, air, hover } = DEFS[u.kind]
+    if (air || this.line(u, goal, radius, undefined, hover)) return [goal]
+    const { prev, front } = this
+    const grid = this.grids[+hover], diagonals = this.diagonals[+hover]
     const { COLS, CELLS, cells } = this.field
     const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE)
     let start = origin
@@ -98,7 +101,7 @@ class Navigation {
           const i = origin + dz * COLS + dx
           if (!cells[i] || grid[i]) continue
           const gap = distance(u, cells[i])
-          if (gap < nearest && this.line(u, cells[i], radius, 0)) {
+          if (gap < nearest && this.line(u, cells[i], radius, 0, hover)) {
             nearest = gap
             start = i
           }
@@ -125,8 +128,8 @@ class Navigation {
           if (grid[j] || prev[j] !== -1) continue
           if (dx && dz && (grid[i + dx] || grid[i + dz])) {
             const key = i * CELLS + j
-            if (!this.diagonals.has(key)) this.diagonals.set(key, this.line(cells[i], cells[j], clearance, 0))
-            if (!this.diagonals.get(key)) continue
+            if (!diagonals.has(key)) diagonals.set(key, this.line(cells[i], cells[j], clearance, 0, hover))
+            if (!diagonals.get(key)) continue
           }
           prev[j] = i
           front[tail++] = j
@@ -137,7 +140,7 @@ class Navigation {
     for (let i = end; i !== start; i = prev[i]) path.push(cells[i])
     if (start !== origin) path.push(cells[start])
     path.reverse()
-    if (this.line(cells[end], goal, radius)) path.push(goal)
+    if (this.line(cells[end], goal, radius, undefined, hover)) path.push(goal)
     // Probe longer and longer shortcuts, then refine the last clear point.
     // This avoids tracing the same long segment once for every cell on it.
     const turns = []
@@ -145,7 +148,7 @@ class Navigation {
     for (let i = 0; i < path.length;) {
       let last = i, limit = path.length
       for (let stride = 1; i + stride < path.length; stride *= 2) {
-        if (!this.line(from, path[i + stride], radius)) {
+        if (!this.line(from, path[i + stride], radius, undefined, hover)) {
           limit = i + stride
           break
         }
@@ -153,7 +156,7 @@ class Navigation {
       }
       while (limit - last > 1) {
         const mid = (last + limit) >> 1
-        if (this.line(from, path[mid], radius)) last = mid
+        if (this.line(from, path[mid], radius, undefined, hover)) last = mid
         else limit = mid
       }
       from = path[last]
@@ -180,8 +183,10 @@ function stock(map) {
 }
 
 export class Game {
-  constructor({ ai = false, mapId = 'talus' } = {}) {
+  constructor({ ai = false, mapId = 'talus', factions = ['combine', 'combine'] } = {}) {
     if (typeof mapId !== 'string' || !Object.hasOwn(MAPS, mapId)) throw new RangeError('Unknown battlefield')
+    if (factions.length !== 2 || !factions.every(isFaction)) throw new RangeError('Unknown faction')
+    this.factions = [...factions]
     this.mapId = mapId
     this.map = MAPS[mapId]
     this.time = 0
@@ -200,7 +205,7 @@ export class Game {
       const spawn = this.map.spawns[team]
       const sign = team ? -1 : 1
       for (const [kind, x, z, yaw] of opening) {
-        this.add(kind, team, spawn.x + sign * x, spawn.z + sign * z, yaw + team * Math.PI)
+        this.add(swap(factions[team], kind), team, spawn.x + sign * x, spawn.z + sign * z, yaw + team * Math.PI)
       }
     }
     this.nav.update(this.units)
@@ -213,6 +218,8 @@ export class Game {
       progress, orders: [], queue: [], production: 0, cooldown: 0, vx: 0, vz: 0,
       xp: 0, rank: 0, kills: 0, metalRate: DEFS[kind].metalRate, energyRate: DEFS[kind].energyRate,
     }
+    u.shield = maxShield(this.factions[team], kind)
+    u.hitAt = -Infinity
     if (kind === 'converter') u.enabled = true
     if (kind === 'extractor' && this.map.deposits.some(p => p.rich && distance(u, p) < 0.5)) u.metalRate = 10
     if (kind === 'depot' && progress === 1) this.updateStorage(team, 1)
@@ -294,7 +301,7 @@ export class Game {
       const factories = own.filter(u => u.kind === 'factory')
       if (!factories.length) return 'Select a factory'
       if (type === 'produce') {
-        if (!TRAIN.includes(kind)) return 'Invalid unit type'
+        if (!roster(this.factions[team]).includes(kind)) return 'Invalid unit type'
         if (DEFS[kind].tier > tech.tier) return 'Research ' + TECH[DEFS[kind].tier].name + ' first'
         if (factories.some(u => u.queue.length >= MAX_QUEUE)) return 'Production queue full'
         for (const f of factories) f.queue.push(kind)
@@ -387,7 +394,7 @@ export class Game {
     // waypoint early when their next leg is clear instead of piling onto it.
     while (route.points.length) {
       const gap = distance(u, route.points[0])
-      if (gap < 0.05 || (route.points.length > 1 && gap < 4 && this.nav.line(u, route.points[1], d.radius))) {
+      if (gap < 0.05 || (route.points.length > 1 && gap < 4 && this.nav.line(u, route.points[1], d.radius, undefined, d.hover))) {
         route.points.shift()
       } else break
     }
@@ -396,14 +403,14 @@ export class Game {
     const step = Math.min(distance(p, u), d.speed * dt)
     u.yaw = direction(u, p)
     const next = { x: u.x + Math.sin(u.yaw) * step, z: u.z + Math.cos(u.yaw) * step }
-    if (d.air || this.nav.clear(next, d.radius)) Object.assign(u, next)
+    if (d.air || this.nav.clear(next, d.radius, d.hover)) Object.assign(u, next)
     else {
       // Separation can nudge a moving unit against a wall. Slide around
       // its tangent before recomputing the route on the following tick.
       u.route = null
       for (const angle of [0.55, -0.55, 1.1, -1.1, 1.6, -1.6]) {
         const p = { x: u.x + Math.sin(u.yaw + angle) * step, z: u.z + Math.cos(u.yaw + angle) * step }
-        if (this.nav.clear(p, d.radius)) {
+        if (this.nav.clear(p, d.radius, d.hover)) {
           Object.assign(u, p)
           break
         }
@@ -452,7 +459,7 @@ export class Game {
     if (order.type === 'reclaim') {
       const amount = Math.min(target.metal, 28 * dt * rate)
       const r = this.resources[u.team]
-      r.metal = Math.min(r.metalCap, r.metal + amount)
+      r.metal = Math.min(r.metalCap, r.metal + amount * FACTIONS[this.factions[u.team]].salvage)
       target.metal -= amount
       if (target.metal <= 0) {
         this.wrecks.splice(this.wrecks.indexOf(target), 1)
@@ -471,7 +478,7 @@ export class Game {
       for (let i = 0; i < 16; i++) {
         const angle = yaw + Math.ceil(i / 2) * (i % 2 ? -1 : 1) * Math.PI / 8
         const p = { x: building.x + Math.sin(angle) * r, z: building.z + Math.cos(angle) * r }
-        if (coords(this.map, p.x, p.z) && (d.air || this.nav.clear(p, d.radius))) return p
+        if (coords(this.map, p.x, p.z) && (d.air || this.nav.clear(p, d.radius, d.hover))) return p
       }
     }
     return null
@@ -613,6 +620,8 @@ export class Game {
     const d = DEFS[u.kind]
     if (u.kind === 'commander') u.hp = Math.min(d.hp, u.hp + 3 * dt)
     u.cooldown = Math.max(0, u.cooldown - dt)
+    const shield = maxShield(this.factions[u.team], u.kind)
+    if (u.shield < shield && this.time - u.hitAt >= SHIELD_DELAY) u.shield = Math.min(shield, u.shield + shield * 0.1 * dt)
     const order = u.orders[0]
     let enemy
     if (order?.type === 'attack') {
@@ -686,8 +695,12 @@ export class Game {
         const miss = distance(p, u) - hit.radius
         if (miss > 0 && miss >= d.splash) continue
         const factor = (miss <= 0 ? 1 : 1 - miss / d.splash) * (hit.armored ? d.armorBonus ?? 1 : 1)
-        const dealt = Math.min(u.hp, p.damage * factor)
-        u.hp -= dealt
+        const damage = p.damage * factor * (1 - FACTIONS[this.factions[u.team]].plating)
+        const dealt = Math.min(u.hp + u.shield, damage)
+        const absorbed = Math.min(u.shield, dealt)
+        u.shield -= absorbed
+        u.hp -= dealt - absorbed
+        u.hitAt = this.time
         if (!shooter) continue
         shooter.xp += dealt
         if (u.hp === 0) {
@@ -725,7 +738,7 @@ export class Game {
     const push = (u, x, z) => {
       const d = DEFS[u.kind]
       const p = { x: u.x + x, z: u.z + z }
-      if (d.air ? coords(this.map, p.x, p.z) : this.nav.clear(p, d.radius)) Object.assign(u, p)
+      if (d.air ? coords(this.map, p.x, p.z) : this.nav.clear(p, d.radius, d.hover)) Object.assign(u, p)
     }
     for (let i = 0; i < movers.length; i++) {
       const a = movers[i], da = DEFS[a.kind]
@@ -762,6 +775,7 @@ export class Game {
       bot.tier = tech.tier
       bot.trained = 0
     }
+    const design = kind => swap(this.factions[1], kind)
     const mix = [
       [],
       ['scout', 'tank', 'artillery', 'tank', 'drone', 'tank'],
@@ -773,7 +787,7 @@ export class Game {
       - factories.reduce((n, f) => n + f.queue.filter(k => k === 'flak').length, 0)
     for (const f of factories) {
       if (f.queue.length < 2) {
-        const kind = flakNeeded > 0 ? 'flak' : mix[bot.trained++ % mix.length]
+        const kind = flakNeeded > 0 ? 'flak' : design(mix[bot.trained++ % mix.length])
         issue(f, { type: 'produce', kind })
         if (kind === 'flak') flakNeeded--
       }
@@ -856,9 +870,9 @@ export class Game {
         if (this.canSee(team, u, 'radar')) contacts.push({ x: Math.round(u.x), z: Math.round(u.z) })
         continue
       }
-      const { id, kind, x, z, yaw, turretYaw, hp, progress, xp, rank, kills } = u
+      const { id, kind, x, z, yaw, turretYaw, hp, shield, progress, xp, rank, kills } = u
       units.push({
-        id, kind, team: u.team, x, z, yaw, turretYaw, hp, progress,
+        id, kind, team: u.team, x, z, yaw, turretYaw, hp, shield, progress,
         xp: Math.floor(xp), rank, kills,
         ...(own && u.progress === 1 ? { metalRate: u.metalRate, energyRate: u.energyRate, enabled: u.enabled } : {}),
         queue: own ? [...u.queue] : [], production: own ? u.production : 0,
@@ -867,7 +881,7 @@ export class Game {
       })
     }
     return {
-      mapId: this.mapId, tech: { ...this.tech[team], labs: this.labs(team) },
+      mapId: this.mapId, factions: [...this.factions], tech: { ...this.tech[team], labs: this.labs(team) },
       time: this.time, winner: this.winner, resources: { ...this.resources[team] }, units, contacts,
       projectiles: this.projectiles.filter(p => p.team === team || this.canSee(team, p))
         .map(({ id, kind, team, x, z, y }) => ({ id, kind, team, x, z, y })),

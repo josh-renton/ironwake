@@ -1,6 +1,7 @@
 import { $, icon, timeText, toast } from './hud.js'
 import { Network } from './network.js'
 import { MAPS } from '../shared/map.js'
+import { FACTIONS } from '../shared/defs.js'
 import { chart } from './atlas.js'
 
 const button=(id,symbol,text,style='standard')=>'<button class="'+style+'" id="'+id+'">'+icon(symbol)+text+'</button>'
@@ -54,7 +55,7 @@ export class Lobby {
     this.dialog('settings','Ironwake','Game menu',
       '<p>'+(live?'Online match in progress. The battle continues while this menu is open.':'Skirmish paused · '+this.game.field.name)+'</p><div class="stack">'+
       button('resume','play','Resume','cyan')+button('controls','keyboard','Controls')+
-      (live?button('surrender','exit','Surrender'):button('change-field','mountain','Choose battlefield')+button('multi','users','Multiplayer')+button('restart','restart','Restart skirmish'))+'</div>')
+      (live?button('surrender','exit','Surrender'):button('change-field','mountain','New battle')+button('multi','users','Multiplayer')+button('restart','restart','Restart skirmish'))+'</div>')
     $('#resume').onclick=()=>this.hide()
     $('#controls').onclick=()=>this.help(()=>this.menu())
     if(live)$('#surrender').onclick=()=>this.confirm(true)
@@ -101,9 +102,20 @@ export class Lobby {
         '<span class="map-copy"><strong>'+m.name+'</strong><span class="map-stats">'+m.WIDTH+' × '+m.HEIGHT+
         ' <span>'+icon('wind')+Math.round(m.wind*100)+'%</span></span><span class="map-description">'+m.description+'</span></span>'+
         '<span class="map-check">'+icon('check')+'</span></button>'
-    ).join('')+'</div>'
+    ).join('')+'</div><div id="faction-options">'+Object.entries(FACTIONS).map(([id,f])=>
+      '<button class="faction-card" data-faction="'+id+'" aria-pressed="false"><img alt="" src="'+this.game.view.images(0,id)[f.swaps.tank??'tank']+'">'+
+      '<span><strong>'+f.name+'</strong>'+f.description+'</span></button>').join('')+'</div>'
   }
   bindMaps(){
+    const enlist=id=>{
+      this.game.chooseFaction(id)
+      for(const option of this.modal.querySelectorAll('.faction-card'))option.setAttribute('aria-pressed',String(option.dataset.faction===id))
+    }
+    $('#faction-options').onclick=e=>{
+      const option=e.target.closest('.faction-card')
+      if(option){enlist(option.dataset.faction);this.game.sound.play('click')}
+    }
+    enlist(this.game.faction)
     const choose=id=>{
       this.mapChoice=id
       for(const option of this.modal.querySelectorAll('.map-card'))option.setAttribute('aria-pressed',String(option.dataset.field===id))
@@ -117,7 +129,7 @@ export class Lobby {
     choose(this.game.field.id)
   }
   battlefields(back=()=>this.hide()){
-    this.dialog('mountain','Solo skirmish','Choose battlefield',
+    this.dialog('mountain','Solo skirmish','Battlefield and faction',
       this.mapOptions()+'<p id="map-intel"></p>'+
       (this.game.started?'<p>Starting a new battle ends the current skirmish.</p>':'')+
       '<div class="buttons">'+button('back','close','Back')+button('begin','play','Start skirmish','cyan')+'</div>',back)
@@ -130,7 +142,7 @@ export class Lobby {
     const ended=this.game.snap.winner!==null
     const back=()=>ended?this.result():this.hide()
     this.dialog('globe','Online · 1v1','Multiplayer',
-      '<p>Choose a battlefield to host or find a match. A room code uses the host’s map.'+(this.game.started&&!ended?' Joining a match will replace your skirmish.':'')+'</p>'+
+      '<p>Choose your faction, and a battlefield to host or find a match. A room code uses the host’s map.'+(this.game.started&&!ended?' Joining a match will replace your skirmish.':'')+'</p>'+
       this.mapOptions()+'<p id="map-intel"></p>'+
       '<div class="buttons">'+button('quick','radio','Quick match','cyan')+button('host','plus','Create private room')+'</div>'+
       '<div class="separator">or join a room</div>'+
@@ -138,14 +150,14 @@ export class Lobby {
       button('enter','arrow','Join','cyan')+'</form>',back)
     $('.dialog').classList.add('map-dialog','multiplayer')
     this.bindMaps()
-    $('#host').onclick=()=>this.net.host(this.mapChoice)
-    $('#quick').onclick=()=>this.net.quick(this.mapChoice)
+    $('#host').onclick=()=>this.net.host(this.mapChoice,this.game.faction)
+    $('#quick').onclick=()=>this.net.quick(this.mapChoice,this.game.faction)
     if(code){$('#invite').value=code;$('#enter').focus()}
     $('#join').onsubmit=e=>{
       e.preventDefault()
       const code=$('#invite').value.trim().toUpperCase()
       if(!/^[A-Z2-9]{6}$/.test(code))return this.game.error('Enter a six-character room code')
-      this.net.join(code)
+      this.net.join(code,this.game.faction)
     }
   }
   connection(status){

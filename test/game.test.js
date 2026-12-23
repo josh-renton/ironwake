@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Game } from '../shared/game.js'
-import { DEFS, canBuild } from '../shared/defs.js'
+import { DEFS, FACTIONS, canBuild } from '../shared/defs.js'
 import { blocked, crossings, shore } from '../shared/map.js'
 
 const frames = (g, seconds) => {
@@ -176,7 +176,7 @@ test('shells travel before impact, leave salvage and support reclaim', () => {
   issue(g, commander, 'reclaim', { target: wreck.id })
   frames(g, 3)
   assert.ok(!g.wrecks.some(w => w.id === wreck.id))
-  approx(g.resources[0].metal, initial + 3 * 9 + wreck.metal)
+  approx(g.resources[0].metal, initial + 3 * 9 + wreck.metal * FACTIONS.combine.salvage)
 })
 
 test('cliffs block direct fire but not artillery, which cannot attack aircraft', () => {

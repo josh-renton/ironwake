@@ -1,12 +1,12 @@
 import './style.css'
 import { View } from './view.js'
 import { Game } from '../shared/game.js'
-import { DEFS, BUILD, TECH, canBuild } from '../shared/defs.js'
+import { DEFS, BUILD, TECH, canBuild, isFaction } from '../shared/defs.js'
 import { MAPS } from '../shared/map.js'
 import { Sound } from './audio.js'
 import { $, icon, initHUD, renderHUD, selected, actions, hotkeys, toast } from './hud.js'
 
-const savedField='ironwake.field'
+const savedField='ironwake.field',savedFaction='ironwake.faction'
 import { Lobby } from './lobby.js'
 
 const world=$('#world'), map=$('#map')
@@ -20,7 +20,12 @@ class Client {
     this.pointers=new Map()
     this.bind()
     let field
-    try{field=localStorage.getItem(savedField)}catch{/* Storage may be disabled. */}
+    this.faction='combine'
+    try{
+      field=localStorage.getItem(savedField)
+      const faction=localStorage.getItem(savedFaction)
+      if(isFaction(faction))this.faction=faction
+    }catch{/* Storage may be disabled. */}
     this.solo(Object.hasOwn(MAPS,field??'')?field:'talus')
     const code=new URLSearchParams(location.search).get('room')
     if(!this.lobby.net.resumeAfterReload()&&code&&/^[a-z2-9]{6}$/i.test(code))this.lobby.multiplayer(code)
@@ -46,11 +51,15 @@ class Client {
     $('#pause').hidden=online
     $('#online').setAttribute('aria-label',online?'Online match':'Multiplayer')
   }
+  chooseFaction(id){
+    this.faction=id
+    try{localStorage.setItem(savedFaction,id)}catch{/* The choice still applies until this page closes. */}
+  }
   solo(mapId=this.field.id){
     this.lobby.leave()
     this.reset(0,false,mapId)
     try{localStorage.setItem(savedField,mapId)}catch{/* The choice still applies to this battle. */}
-    this.sim=new Game({ai:true,mapId})
+    this.sim=new Game({ai:true,mapId,factions:[this.faction,this.faction==='combine'?'array':'combine']})
     this.accept(this.sim.snapshot(0))
   }
   accept(snap){

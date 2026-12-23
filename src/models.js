@@ -12,6 +12,9 @@ const palettes = [
 const alloy = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: .28, roughness: .61 })
 const leds = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false })
 const colors = new Map()
+// Vesper hulls swap the pale armor for violet graphite and the bare metal for brass.
+const finishes = { combine: new Map(), array: new Map([[ivory, 0x3a3158], [silver, 0xc79a4e], [steel, 0x6b5c86]]) }
+let finish = finishes.combine
 const up = new THREE.Vector3(0, 1, 0)
 
 // Bake every rigid assembly into one hull mesh and (if present) one light
@@ -30,6 +33,7 @@ function part(root, name, x, y, z, draw) {
   }
 
   function face(c, a, b, d, e, low = 1, high = 1) {
+    c = finish.get(c) ?? c
     if (!colors.has(c)) colors.set(c, new THREE.Color(Math.abs(c)))
     const color = colors.get(c)
     const { pos, rgb } = data[c < 0 ? 1 : 0]
@@ -1062,9 +1066,110 @@ function colossus(root, { paint, shade, trim, light, hot }) {
   })
 }
 
+// A slow ring behind the Vesper Commander's shoulders.
+function halo(root, { light }) {
+  part(root,'flux',0,4.7,0,({ rim, box, at })=>{
+    rim(silver,0,0,0,2.95,2.72,.16,28)
+    for (let i=0;i<4;i++) at(0,0,0,i*TAU/4,()=>box(light,0,0,2.84,.62,.24,.3,.08))
+  })
+}
+
+// An upright gem with a bright core, held off the hull by its cradle.
+function crystal({ drum }, y, r, h, light, hot) {
+  drum(light,0,y-h*.31,0,.04,h*.38,r,6)
+  drum(hot,0,y,0,r,h*.24,r,6)
+  drum(light,0,y+h*.31,0,r,h*.38,.04,6)
+}
+
+function skiff(root, { paint, trim, shade, light, hot }) {
+  part(root,'float',0,.46,0,({ box, skin, p, at, rod, grille })=>{
+    // Plan contour of a broad arrowhead with a notched stern.
+    const plan=(y,s)=>[[0,2.25],[-.62,1.35],[-1.5,-.5],[-1.36,-1.5],[-.5,-1.22],[.5,-1.22],[1.36,-1.5],[1.5,-.5],[.62,1.35]]
+      .map(([x,z])=>p(x*s,y,z*s))
+    skin(gun,[plan(0,.8),plan(.22,1)])
+    skin(paint,[plan(.22,1),plan(.46,.97),plan(.68,.68)],true,true)
+    box(light,0,-.02,-.1,1.5,.06,1.7,.4)
+    for(const k of [-1,1]) {
+      box(ivory,k*.98,.56,-.72,.44,.2,1.12,.12,.07)
+      at(k*1.22,.72,-1.12,0,()=>box(shade,0,0,0,.12,.72,.9,.03,.05,.02),-.35,-k*.3)
+      rod(gun,k*.86,.3,-1.1,k*.86,.3,-1.62,.27,.22)
+      rod(light,k*.86,.3,-1.6,k*.86,.3,-1.68,.19)
+      box(trim,k*.52,.62,.72,.12,.08,.95,.03)
+    }
+    box(hot,0,.44,1.72,.34,.08,.4,.05)
+    grille(0,.69,-.86,.62,.42,3)
+  })
+  part(root,'turret',0,1.34,-.12,({ box, drum, rod })=>{
+    drum(silver,0,-.16,0,.62,.18,.56,14)
+    box(paint,0,.08,-.1,.98,.4,1.18,.3,.12,.04)
+    box(glass,0,.28,.14,.56,.2,.5,.14,.06)
+    for(const k of [-1,1]) {
+      rod(gun,k*.2,.06,.3,k*.2,.06,1.55,.1,.075)
+      rod(silver,k*.2,.06,.55,k*.2,.06,.95,.13)
+    }
+    rod(hot,0,.06,.5,0,.06,1.4,.045)
+  })
+}
+
+function arc(root, { paint, shade, light, hot }) {
+  part(root,'float',0,.5,0,({ box, drum, rim, at })=>{
+    drum(gun,0,.06,0,1.45,.3,1.75,18)
+    rim(paint,0,.36,0,1.82,1.18,.36,18)
+    drum(shade,0,.46,0,1.2,.42,.95,18)
+    drum(light,0,-.12,0,1.25,.06,1.25,18)
+    for(let i=0;i<6;i++) at(0,0,0,(i+.5)*TAU/6,()=>{
+      box(ivory,0,.38,1.62,.62,.42,.5,.12,.09)
+      box(light,0,.42,1.89,.34,.09,.05)
+    })
+    box(silver,0,.42,1.95,.5,.3,.7,.14,.08)
+  })
+  part(root,'turret',0,1.3,0,({ drum, rim, rod, at })=>{
+    drum(silver,0,.1,0,.62,.4,.4,14)
+    drum(gun,0,.72,0,.26,1.1,.2,10)
+    for(let i=0;i<3;i++) rim(i===1?paint:silver,0,.5+i*.34,0,.66-i*.1,.3,.13,16)
+    drum(light,0,1.62,0,.2,.26,.42,10)
+    drum(hot,0,1.86,0,.42,.24,.18,10)
+    for(let i=0;i<3;i++) at(0,0,0,i*TAU/3,()=>{
+      rod(silver,0,.2,.66,0,1.2,1.02,.09,.06)
+      rod(light,0,1.2,1.02,0,1.44,.94,.075,.03)
+    })
+  })
+}
+
+function prism(root, { paint, trim, shade, light, hot }) {
+  part(root,'base',0,0,0,({ box, drum, at, rod, grille })=>{
+    box(gun,0,.62,0,2.7,.6,3.7,.7,.15)
+    box(paint,0,1.02,0,2.5,.6,3.5,.75,.22,.1)
+    drum(silver,0,1.38,0,1.12,.2,1,18)
+    for(const x of [-1,1]) for(const z of [-1,1]) at(x*1.5,0,z*1.35,-x*z*.35,()=>{
+      box(rubber,0,.42,0,.86,.84,1.75,.24,.14)
+      box(shade,0,.86,0,.98,.44,1.6,.26,.14)
+      box(ivory,0,1.06,z*.42,.7,.2,.62,.12,.06)
+      rod(silver,x*.42,.44,0,x*.48,.44,0,.3)
+      rod(light,x*.48,.44,0,x*.5,.44,0,.18)
+    })
+    box(light,0,.92,1.78,.8,.12,.06)
+    grille(0,1.34,-1.38,1,.42,3)
+    box(trim,0,1.36,1.32,.7,.08,.28,.08)
+  })
+  part(root,'turret',0,1.5,0,({ box, rod })=>{
+    box(paint,0,.25,-.2,1.5,.5,1.9,.4,.14)
+    for(const k of [-1,1]) {
+      // Two swept arms cradle the crystal and focus it over the bow.
+      rod(gun,k*.62,.3,-.55,k*1.12,1.9,-.1,.26,.18)
+      rod(silver,k*1.12,1.85,-.12,k*.72,3.35,.15,.18,.08)
+      rod(gun,k*.6,.42,.5,k*.42,1.2,2.2,.18,.1)
+      rod(hot,k*.42,1.2,2.2,k*.41,1.26,2.34,.09)
+      box(ivory,k*1.12,1.85,-.1,.42,.66,.6,.14,.09)
+    }
+    box(glass,0,.5,.62,.7,.24,.5,.16,.07)
+  })
+  part(root,'lens',0,3.75,.05,tools=>crystal(tools,0,.62,2,light,hot))
+}
+
 const makers = {
   commander, generator, extractor, factory, turret, radar, drone,
-  lab, wind, depot, converter, fusion, flak, walker, lancer, bomber, colossus,
+  lab, wind, depot, converter, fusion, flak, walker, lancer, bomber, colossus, skiff, arc, prism,
   tank: (root, colors) => armor(root, colors, false),
   artillery: (root, colors) => armor(root, colors, true),
   scout: (root, colors) => rover(root, colors, false),
@@ -1073,13 +1178,16 @@ const makers = {
 const templates = new Map()
 
 /** Return a fresh hierarchy. Materials and geometries are shared between instances. */
-export function createModel(kind, team = 0) {
-  const key = kind + '-' + team
+export function createModel(kind, team = 0, faction = 'combine') {
+  const key = kind + '-' + team + '-' + faction
   if (!templates.has(key)) {
     const root = new THREE.Group()
     root.name = kind
     root.userData.kind = kind
+    finish = finishes[faction]
     makers[kind](root, palettes[team] ?? palettes[0])
+    if (faction === 'array' && kind === 'commander') halo(root, palettes[team])
+    finish = finishes.combine
     templates.set(key, root)
   }
   return templates.get(key).clone()
@@ -1113,6 +1221,7 @@ export function animateModel(group, t, moving = false, turn = 0) {
         joint.rotation.y = turn
         break
       case 'turret': joint.rotation.y = turn; break
+      case 'float': joint.position.y = joint.userData.height + .06*Math.sin(t*2.6); break
       case 'dish': joint.rotation.y = t*.714; break
       case 'fan': joint.rotation.y = t*3.7; break
       case 'coil': joint.rotation.y = -t*.92; break

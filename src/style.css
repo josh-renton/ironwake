@@ -374,3 +374,12 @@ p.waiting{display:flex;align-items:center;gap:9px;color:var(--green)}
   .map-description{font-size:12px}
 }
 @media(max-width:540px) and (orientation:portrait){#tech{height:32px;padding:0 6px}#battlefield svg:first-child{display:none}}
+
+#shield{font:700 14px Rajdhani,sans-serif;color:#c79bff}
+#faction-options{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.faction-card{justify-content:flex-start;text-align:left;gap:10px;padding:8px 12px 8px 8px;border:1px solid var(--border);background:#14202b;font-size:13px;line-height:1.35;color:#becfdd}
+.faction-card img{width:76px;flex:none}
+.faction-card strong{display:block;font:700 17px/1.2 Rajdhani,sans-serif;text-transform:uppercase;color:#edf7ff}
+.faction-card:hover{border-color:#6fa7bd}
+.faction-card[aria-pressed=true]{border-color:var(--cyan);background:#17384a}
+@media(max-width:600px){#faction-options{grid-template-columns:1fr}.faction-card img{width:52px}.map-description{display:none}.map-card img{width:26%}}

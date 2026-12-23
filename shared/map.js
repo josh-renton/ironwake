@@ -42,9 +42,10 @@ function defineMap(config) {
     } else spans.push({z,left:down(left),right:up(right)})
   }
 
-  function blocked(x,z,r=0) {
+  // Hovercraft skim over water but still need clear ground between cliffs.
+  function blocked(x,z,r=0,hover=false) {
     if (x<r || z<r || x>WIDTH-r || z>HEIGHT-r) return true
-    if (shore(x,z)<r && !crossings.some(c=>Math.abs(z-c)<=halfWidth-r)) return true
+    if (!hover && shore(x,z)<r && !crossings.some(c=>Math.abs(z-c)<=halfWidth-r)) return true
     return cliffs.some(p=> (x-p.x)**2+(z-p.z)**2 < (r+p.r)**2)
   }
 

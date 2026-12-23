@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Game } from './shared/game.js'
 import { MAPS } from './shared/map.js'
+import { isFaction } from './shared/defs.js'
 
 const dist = fileURLToPath(new URL('./dist', import.meta.url))
 const mime = {
@@ -91,6 +92,8 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
     let room
     const mapId = msg.mapId ?? 'talus'
     if (typeof mapId !== 'string' || !Object.hasOwn(MAPS, mapId)) return reject(ws, 'Unknown battlefield.')
+    const faction = msg.faction ?? 'combine'
+    if (!isFaction(faction)) return reject(ws, 'Unknown faction.')
     if (msg.type === 'resume') {
       room = rooms.get(msg.code)
       const seat = room?.seats.find(s => s.token === msg.token)
@@ -116,9 +119,11 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
         room = {code, mapId, quick: msg.type === 'quick', created: Date.now(), seats: [], tick: 0}
         rooms.set(code, room)
       }
-      ws.seat = {ws, room, token: randomBytes(24).toString('base64url'), team: room.seats.length}
+      ws.seat = {ws, room, token: randomBytes(24).toString('base64url'), team: room.seats.length, faction}
       room.seats.push(ws.seat)
-      if (room.seats.length === 2) room.game = new Game({ai: false, mapId: room.mapId})
+      if (room.seats.length === 2) room.game = new Game({
+        ai: false, mapId: room.mapId, factions: room.seats.map(s => s.faction),
+      })
     }
     report(room)
     if (room.game) publish(room)

@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { createModel, animateModel } from './models.js'
 import { terrain, height, shadeMaterial } from './terrain.js'
-import { DEFS } from '../shared/defs.js'
+import { DEFS, roster, BUILD, maxShield } from '../shared/defs.js'
 import { MAPS } from '../shared/map.js'
 import { chart } from './atlas.js'
 
@@ -11,7 +11,7 @@ const clamp=(n,a,b)=>Math.min(b,Math.max(a,n))
 const turn=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t
 const tau=Math.PI*2
 const tops={commander:6.2,scout:2,tank:2.3,artillery:2.4,engineer:2.4,drone:5.1,factory:5.6,generator:5.4,extractor:4.6,turret:3.7,radar:6.3,
-  lab:7.2,wind:8.4,depot:3.7,converter:5,fusion:6.4,flak:3,walker:5.3,lancer:2,bomber:5.4,colossus:3.2}
+  lab:7.2,wind:8.4,depot:3.7,converter:5,fusion:6.4,skiff:2,arc:3.6,prism:5,flak:3,walker:5.3,lancer:2,bomber:5.4,colossus:3.2}
 
 export class View {
   constructor(sound) {
@@ -40,20 +40,29 @@ export class View {
     this.rubble=new T.MeshStandardMaterial({color:0x393839,roughness:1})
     this.units=new Map()
     this.fx=[]; this.shots=new Map()
-    this.portraits=this.makePortraits()
+    this.portraits=new Map()
+    this.factions=['combine','combine']
     this.reset(0,MAPS.talus)
     this.resize()
   }
-  makePortraits() {
-    const r=this.renderer,sc=new T.Scene(),result=[]
+  images(team,faction) {
+    const key=team+faction
+    if(!this.portraits.has(key)){
+      this.portraits.set(key,this.makePortraits(team,faction))
+      this.resize()
+    }
+    return this.portraits.get(key)
+  }
+  makePortraits(team,faction) {
+    const r=this.renderer,sc=new T.Scene(),cache={}
     const sun=new T.DirectionalLight(0xfff3da,3.15);sun.position.set(5,8,4)
     const back=new T.DirectionalLight(0x98cfff,3.3);back.position.set(-3,3,-4)
     sc.add(new T.HemisphereLight(0xe3eeff,0x8cadd2,1.9),sun,back)
+    r.setPixelRatio(1)
     r.setSize(256,192,false)
-    for(let team=0;team<2;team++){
-      const cache={}
-      for(const kind of Object.keys(DEFS)){
-        const model=createModel(kind,team)
+    {
+      for(const kind of ['commander',...BUILD,...roster(faction)]){
+        const model=createModel(kind,team,faction)
         sc.add(model)
         const hero=kind==='commander'
         const cam=new T.OrthographicCamera(-4,4,3,-3,.1,120)
@@ -77,9 +86,8 @@ export class View {
         r.render(sc,cam);cache[kind]=r.domElement.toDataURL()
         sc.remove(model)
       }
-      result.push(cache)
     }
-    return result
+    return cache
   }
   reset(team,field) {
     this.preview(null)
@@ -144,6 +152,11 @@ export class View {
     const b=this.point(x,y)
     this.focus(this.x+a.x-b.x,this.z+a.z-b.z)
   }
+  // Hovercraft ride just above the water instead of the riverbed.
+  floor(u,p=u){
+    const y=height(p.x,p.z,this.field)
+    return DEFS[u.kind].hover?Math.max(y,-.55):y
+  }
   project({x,z},y=height(x,z,this.field)){
     const dx=x-this.x,dz=z-this.z
     return {x:this.w/2+this.scale*(dx*c-dz*s),y:this.h/2+this.scale*((dx*s+dz*c)*tilt-y*lean)}
@@ -154,7 +167,7 @@ export class View {
     return {x:x+dy*s,z:z+dy*c}
   }
   screen(u){
-    return this.project(u,height(u.x,u.z,this.field)+(DEFS[u.kind].air?DEFS[u.kind].muzzle:tops[u.kind]*.4))
+    return this.project(u,this.floor(u)+(DEFS[u.kind].air?DEFS[u.kind].muzzle:tops[u.kind]*.4))
   }
   pick(x,y,units){
     let closest=1.1,hit=null
@@ -228,7 +241,7 @@ export class View {
     ctx.closePath();ctx.strokeStyle='#edfbff';ctx.lineWidth=1.1;ctx.stroke()
   }
   addModel(u,wreck) {
-    const model=createModel(u.kind,u.team??0)
+    const model=createModel(u.kind,u.team??0,this.factions[u.team??0])
     const shadow=new T.Mesh(this.shadePlane,this.shade)
     const r=DEFS[u.kind].radius
     shadow.scale.setScalar(r*1.58)
@@ -244,6 +257,7 @@ export class View {
     return obj
   }
   update(snap) {
+    this.factions=snap.factions
     this.updateMap(snap)
     const all=new Set()
     for(const list of [snap.units,snap.wrecks])for(const u of list){
@@ -277,7 +291,7 @@ export class View {
       if(this.ghost)this.scene.remove(this.ghost)
       this.ghost=null;this.planKind=plan?.kind
       if(plan){
-        this.ghost=createModel(plan.kind,this.team)
+        this.ghost=createModel(plan.kind,this.team,this.factions[this.team])
         this.ghost.rotation.y=this.team*Math.PI
         this.scene.add(this.ghost)
       }
@@ -294,7 +308,7 @@ export class View {
       const u=o.target,m=o.model
       const moving=Math.hypot(u.x-o.x,u.z-o.z)>.028
       o.x+=(u.x-o.x)*k;o.z+=(u.z-o.z)*k
-      const y=height(o.x,o.z,this.field)
+      const y=this.floor(u,o)
       o.shadow.position.set(o.x,y+.085,o.z)
       m.position.set(o.x,y,o.z)
       if(u.yaw==null)continue
@@ -315,7 +329,7 @@ export class View {
     if(group)this.groupOrders(selection,snap,t)
     for(const u of snap.units){
       const o=this.units.get(u.id),d=DEFS[u.kind],sel=selection.has(u.id),enemy=u.team!==this.team
-      const base=this.project(o),r=(d.radius+.7)*this.scale
+      const base=this.project(o,this.floor(u,o)),r=(d.radius+.7)*this.scale
       if(sel||hover===u.id){
         const col=enemy?'#ff6f56':sel?'#70f5ff':'#dafaff'
         this.ring(base,group?r*.79:r,group?col+'d0':col,sel&&!group)
@@ -328,7 +342,7 @@ export class View {
       if(!enemy&&d.builder&&u.orders.length)this.beam(u,snap,t)
       const ratio=u.hp/d.hp
       if(u.rank>0){
-        const top=this.project(o,height(o.x,o.z,this.field)+tops[u.kind]+.75+d.radius*.2)
+        const top=this.project(o,this.floor(u,o)+tops[u.kind]+.75+d.radius*.2)
         const x=top.x+clamp((d.radius+1)*this.scale*1.2,31,76)/2+10
         ctx.save()
         ctx.strokeStyle='#ffdb74';ctx.shadowColor='#06121a';ctx.shadowBlur=3;ctx.lineWidth=2
@@ -338,12 +352,17 @@ export class View {
         }
         ctx.restore()
       }
-      if((sel&&!group)||enemy||hover===u.id||ratio<.999||u.progress<1||u.production>0){
-        const p=this.project(o,height(o.x,o.z,this.field)+tops[u.kind]*(.12+.88*u.progress)+.75+d.radius*.2)
+      if((sel&&!group)||enemy||hover===u.id||ratio<.999||u.shield<maxShield(this.factions[u.team],u.kind)*.99||u.progress<1||u.production>0){
+        const p=this.project(o,this.floor(u,o)+tops[u.kind]*(.12+.88*u.progress)+.75+d.radius*.2)
         const width=clamp((d.radius+1)*this.scale*1.2,31,76), x=Math.round(p.x-width/2),y=Math.round(p.y)-4
         ctx.fillStyle='#071513ce';ctx.fillRect(x-2,y-2,width+4,7)
         ctx.fillStyle=enemy?'#ff7560':ratio>.48?'#72f599':ratio>.23?'#ffcb63':'#ff6756'
         ctx.fillRect(x,y,width*ratio,3)
+        const full=maxShield(this.factions[u.team],u.kind)
+        if(full){
+          ctx.fillStyle='#071513ce';ctx.fillRect(x-2,y-6,width+4,4)
+          ctx.fillStyle='#c79bff';ctx.fillRect(x,y-5,width*u.shield/full,2)
+        }
         if(u.progress<1||u.production>0) {
           ctx.fillStyle='#071513e0';ctx.fillRect(x-2,y+5,width+4,5)
           ctx.fillStyle='#6ce6ff';ctx.fillRect(x,y+5,width*(u.progress<1?u.progress:u.production),3)

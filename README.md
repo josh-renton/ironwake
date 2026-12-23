@@ -1,6 +1,6 @@
 # Ironwake
 
-A browser-based 3D real-time strategy game. Win by destroying the enemy Commander on one of three battlefields. Both teams have the same roster, starting resources and mirrored positions. The maps, models, balance and sound effects were made for this game.
+A browser-based 3D real-time strategy game. Win by destroying the enemy Commander on one of three battlefields. Choose between two factions. Both teams start with equal resources in mirrored positions. The maps, models, balance and sound effects were made for this game.
 
 ![Ironwake starting base on Talus Pass](docs/battlefield.png)
 
@@ -76,9 +76,18 @@ On touchscreens, tap an ally and then tap terrain or an enemy. Drag to pan, pinc
 
 Metal and energy flow continuously. The top bar shows reserves, storage caps and net rates. Empty reserves slow work proportionally. Builders can resume or assist construction with Repair. The population cap includes structures. Radar shows distant contacts on the minimap. Cliffs block direct ground fire. Gunships can cross water, and artillery fires over cliffs with a spotter. The diamond on the map marks the other team's starting position.
 
+## Factions
+
+| Faction | Strengths | Own designs |
+| --- | --- | --- |
+| Halden Combine | Plating absorbs 15% of all damage. Wrecks yield 50% more metal | Bastion tank, Atlas walker, Colossus siege tank |
+| Vesper Array | Mobile units carry shields that recharge after six seconds without damage | Skiff and Arc hovercraft, which cross rivers, and the Prism beam platform |
+
+Everything else in the arsenal is shared. Solo skirmishes pit you against the other faction. Online, each player picks their own.
+
 ## Technology, power and veterans
 
-Build a Research Lab from the **Industry** tab, then open research with U. Mechanization unlocks the Atlas walker, Lancer railgun and Converter. Fusion unlocks the Tempest bomber, Colossus siege tank and Fusion reactor. Extra labs speed up research, up to three. Progress stops while a team has no lab.
+Build a Research Lab from the **Industry** tab, then open research with U. Mechanization unlocks the Atlas or Arc, Lancer railgun and Converter. Fusion unlocks the Tempest bomber, Colossus or Prism, and Fusion reactor. Extra labs speed up research, up to three. Progress stops while a team has no lab.
 
 Wind turbines are cheap, but their output rises and falls with the weather and differs by battlefield. Depots raise storage limits. Converters turn surplus energy into metal and stand by when power is needed elsewhere. Extractors on gold deposits yield more metal.
 

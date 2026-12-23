@@ -6,13 +6,32 @@ export const TRAIN = ['scout', 'tank', 'artillery', 'drone', 'engineer', 'flak',
 export const TECH = {
   2: {
     name: 'Mechanization', metal: 230, energy: 490, time: 24,
-    description: 'Unlock Atlas walkers, Lancer railguns and energy-to-metal converters.',
+    description: 'Unlock assault units, Lancer railguns and energy-to-metal converters.',
   },
   3: {
     name: 'Fusion', metal: 455, energy: 1150, time: 36,
-    description: 'Unlock Tempest bombers, Colossus heavy tanks and fusion reactors.',
+    description: 'Unlock Tempest bombers, heavy siege units and fusion reactors.',
   },
 }
+
+// Factions share a common arsenal. Swaps replace a design with one of their own.
+export const FACTIONS = {
+  combine: {
+    name: 'Halden Combine', short: 'Halden', swaps: {}, plating: 0.15, salvage: 1.5, shield: 0,
+    description: 'Armor plating absorbs 15% of all damage. Wrecks yield 50% more metal.',
+  },
+  array: {
+    name: 'Vesper Array', short: 'Vesper', plating: 0, salvage: 1, shield: 0.2,
+    swaps: { tank: 'skiff', walker: 'arc', colossus: 'prism' },
+    description: 'Mobile units carry recharging shields. Skiffs and Arcs hover across rivers.',
+  },
+}
+export const isFaction = id => typeof id === 'string' && Object.hasOwn(FACTIONS, id)
+export const swap = (faction, kind) => FACTIONS[faction].swaps[kind] ?? kind
+export const roster = faction => TRAIN.map(kind => swap(faction, kind))
+export const maxShield = (faction, kind) => DEFS[kind].speed ? DEFS[kind].hp * FACTIONS[faction].shield : 0
+// Shields recover a tenth of their strength per second after a quiet spell.
+export const SHIELD_DELAY = 6
 
 export function researchSpeed(labs) {
   return labs > 0 ? 1 + 0.5 * Math.min(2, labs - 1) : 0
@@ -29,7 +48,7 @@ export const RANKS = [
 const defaults = {
   hp: 1, radius: 1, metal: 0, energy: 0, time: 0, sight: 20, range: 0, speed: 0,
   damage: 0, reload: 0, splash: 0, radar: 0, metalRate: 0, energyRate: 0,
-  builder: false, air: false, armored: false, tier: 1,
+  builder: false, air: false, armored: false, hover: false, tier: 1,
 }
 export const DEFS = {
   commander: {
@@ -86,6 +105,22 @@ export const DEFS = {
     tier: 3, hp: 1810, radius: 2.45, speed: 3.5, sight: 31, range: 25, damage: 112, reload: 2.5,
     shellSpeed: 43, splash: 2.9, muzzle: 2.1, metal: 465, energy: 860, time: 27,
     armored: true, groundOnly: true, twin: true,
+  },
+  skiff: {
+    name: 'Skiff', description: 'Hovering skirmisher that crosses rivers. Quick and shielded, but lightly built.',
+    hp: 420, radius: 1.5, speed: 8.2, sight: 28, range: 18, damage: 46, reload: 1.25,
+    shellSpeed: 48, splash: 1.4, muzzle: 1.5, metal: 120, energy: 235, time: 9.5, hover: true,
+  },
+  arc: {
+    name: 'Arc', description: 'Hovering coil carrier. Wide discharges scorch clustered ground units at close range.',
+    tier: 2, hp: 650, radius: 1.8, speed: 7, sight: 28, range: 14, damage: 62, reload: 1.05,
+    shellSpeed: 70, splash: 4.4, muzzle: 2.6, metal: 235, energy: 455, time: 15.5, groundOnly: true, hover: true,
+  },
+  prism: {
+    name: 'Prism', description: 'Crystal siege platform. A long beam deals 60% more damage to armor. Guard it up close.',
+    tier: 3, hp: 1550, radius: 2.3, speed: 4.2, sight: 32, range: 34, damage: 215, reload: 2.9,
+    shellSpeed: 120, splash: 1.6, muzzle: 3.9, metal: 450, energy: 940, time: 27,
+    groundOnly: true, armorBonus: 1.6,
   },
   extractor: {
     name: 'Extractor', description: 'Harvests 6 metal per second on a normal deposit or 10 on a rich deposit.',

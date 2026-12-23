@@ -10,9 +10,9 @@ export class Network {
     this.endpoint = endpoint || (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'
   }
 
-  host(mapId = 'talus') { this.start({type: 'host', mapId}) }
-  quick(mapId = 'talus') { this.start({type: 'quick', mapId}) }
-  join(code) { this.start({type: 'join', code: code.toUpperCase().trim()}) }
+  host(mapId = 'talus', faction = 'combine') { this.start({type: 'host', mapId, faction}) }
+  quick(mapId = 'talus', faction = 'combine') { this.start({type: 'quick', mapId, faction}) }
+  join(code, faction = 'combine') { this.start({type: 'join', code: code.toUpperCase().trim(), faction}) }
 
   command(order) {
     if (this.socket?.readyState !== WebSocket.OPEN || this.finished) return
