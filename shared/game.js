@@ -42,6 +42,49 @@ function gridFor(map) {
   return result
 }
 
+// Open cells of the route search, cheapest first.
+const heap = {
+  size: 0, items: [], ranks: [],
+  clear() { this.size = 0 },
+  push(item, rank) {
+    const { items, ranks } = this
+    let i = this.size++
+    while (i) {
+      const up = (i - 1) >> 1
+      if (ranks[up] <= rank) break
+      items[i] = items[up]
+      ranks[i] = ranks[up]
+      i = up
+    }
+    items[i] = item
+    ranks[i] = rank
+  },
+  pop() {
+    const { items, ranks } = this
+    const top = items[0], item = items[--this.size], rank = ranks[this.size]
+    let i = 0
+    while (true) {
+      let next = 2 * i + 1
+      if (next >= this.size) break
+      if (next + 1 < this.size && ranks[next + 1] < ranks[next]) next++
+      if (ranks[next] >= rank) break
+      items[i] = items[next]
+      ranks[i] = ranks[next]
+      i = next
+    }
+    items[i] = item
+    ranks[i] = rank
+    return top
+  },
+}
+
+// Compute every grid ahead of time, so opening a room never stalls the others.
+export function prepareMaps() {
+  for (const map of Object.values(MAPS)) gridFor(map)
+}
+
+const BLOCK = 16
+
 class Navigation {
   constructor(map) {
     this.map = map
@@ -49,7 +92,12 @@ class Navigation {
     this.obstacles = []
     this.version = 0
     this.prev = new Int32Array(this.field.CELLS)
-    this.front = new Int32Array(this.field.CELLS)
+    this.cost = new Float32Array(this.field.CELLS)
+    this.seen = new Int32Array(this.field.CELLS)
+    this.stamp = 0
+    this.recent = []
+    this.blocks = new Map()
+    this.budget = [Infinity, Infinity]
   }
 
   update(units) {
@@ -57,10 +105,20 @@ class Navigation {
     this.version++
     this.diagonals = [new Map(), new Map()]
     this.obstacles = units.filter(u => !DEFS[u.kind].speed)
+    this.recent = []
+    this.blocks = new Map()
     // Wheels and tracks use the first grid, hovercraft the second.
     this.grids = [terrain.slice(), water.slice()]
     for (const u of this.obstacles) {
       const r = DEFS[u.kind].radius + clearance
+      const span = DEFS[u.kind].radius + 3
+      for (let z = Math.floor((u.z - span) / BLOCK); z * BLOCK <= u.z + span; z++) {
+        for (let x = Math.floor((u.x - span) / BLOCK); x * BLOCK <= u.x + span; x++) {
+          const key = z * 1000 + x
+          if (this.blocks.has(key)) this.blocks.get(key).push(u)
+          else this.blocks.set(key, [u])
+        }
+      }
       for (let z = Math.max(0, Math.floor((u.z - r) / TILE)); z < ROWS && z * TILE <= u.z + r; z++) {
         for (let x = Math.max(0, Math.floor((u.x - r) / TILE)); x < COLS && x * TILE <= u.x + r; x++) {
           const i = z * COLS + x
@@ -71,7 +129,7 @@ class Navigation {
   }
 
   clear(p, radius, hover = false) {
-    return !this.map.blocked(p.x, p.z, radius, hover) && !this.obstacles.some(b =>
+    return !this.map.blocked(p.x, p.z, radius, hover) && !this.blocks.get(Math.floor(p.z / BLOCK) * 1000 + Math.floor(p.x / BLOCK))?.some(b =>
       (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < (DEFS[b.kind].radius + radius) ** 2)
   }
 
@@ -84,10 +142,48 @@ class Navigation {
     return true
   }
 
+  // The closest open cell to a point, searching outwards ring by ring.
+  nearest(goal, grid) {
+    const { COLS, ROWS, cells } = this.field
+    const cx = clamp(Math.floor(goal.x / TILE), 0, COLS - 1), cz = clamp(Math.floor(goal.z / TILE), 0, ROWS - 1)
+    for (let ring = 0; ring < 12; ring++) {
+      let best = null, gap = Infinity
+      for (let z = Math.max(0, cz - ring); z <= Math.min(ROWS - 1, cz + ring); z++) {
+        const edge = Math.abs(z - cz) === ring
+        for (let x = cx - ring; x <= cx + ring; x += edge || !ring ? 1 : 2 * ring) {
+          if (x < 0 || x >= COLS || grid[z * COLS + x]) continue
+          const cell = cells[z * COLS + x], d = distance(cell, goal)
+          if (d < gap) {
+            gap = d
+            best = cell
+          }
+        }
+      }
+      if (best) return best
+    }
+    return goal
+  }
+
+  // Units ordered together can follow one route, joining and leaving it freely.
+  follow(u, goal, radius, hover) {
+    for (const r of this.recent) {
+      if (r.hover !== hover || r.radius < radius || distance(r.from, u) > 26 || distance(r.goal, goal) > 26) continue
+      if (this.line(u, r.points[0], radius, undefined, hover) && this.line(r.points.at(-2), goal, radius, undefined, hover)) {
+        return [...r.points.slice(0, -1), goal]
+      }
+    }
+    return null
+  }
+
   path(u, goal) {
     const { radius, air, hover } = DEFS[u.kind]
     if (air || this.line(u, goal, radius, undefined, hover)) return [goal]
-    const { prev, front } = this
+    const shared = this.follow(u, goal, radius, hover)
+    if (shared) return shared
+    // Leave the rest of a large order for the next few simulation steps.
+    if (this.budget[u.team] <= 0) return null
+    this.budget[u.team]--
+    const { prev } = this
     const grid = this.grids[+hover], diagonals = this.diagonals[+hover]
     const { COLS, CELLS, cells } = this.field
     const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE)
@@ -108,31 +204,47 @@ class Navigation {
         }
       }
     }
-    let head = 0, tail = 1, end = start, best = Infinity
-    prev.fill(-1)
+    // Aim for open ground beside a cliff or building instead of its center.
+    const aim = this.nearest(goal, grid)
+    let end = start, best = Infinity
+    const { cost, seen } = this
+    const stamp = ++this.stamp
+    const gap = i => {
+      const dx = Math.abs(cells[i].x - aim.x) / TILE, dz = Math.abs(cells[i].z - aim.z) / TILE
+      return Math.max(dx, dz) + 0.414 * Math.min(dx, dz)
+    }
+    heap.clear()
     prev[start] = start
-    front[0] = start
-    // Track the closest reachable cell so a click on a cliff or building
-    // still moves the group to its edge. Diagonals can't cut across corners.
-    while (head < tail) {
-      const i = front[head++]
-      const d = (cells[i].x - goal.x) ** 2 + (cells[i].z - goal.z) ** 2
-      if (d < best) {
-        best = d
+    cost[start] = 0
+    seen[start] = stamp
+    heap.push(start, gap(start))
+    // Track the closest reachable cell so an order across an impassable
+    // barrier still moves the group to its edge. Diagonals can't cut corners.
+    while (heap.size) {
+      const i = heap.pop()
+      if (seen[i] === -stamp) continue
+      seen[i] = -stamp
+      const left = gap(i)
+      if (left < best) {
+        best = left
         end = i
-        if (d <= TILE * TILE * 0.5) break
+        if (left < 0.75) break
       }
       for (let dz = -COLS; dz <= COLS; dz += COLS) {
         for (let dx = -1; dx <= 1; dx++) {
           const j = i + dz + dx
-          if (grid[j] || prev[j] !== -1) continue
+          if (grid[j] || seen[j] === -stamp) continue
+          const total = cost[i] + (dx && dz ? 1.414 : 1)
+          if (seen[j] === stamp && total >= cost[j]) continue
           if (dx && dz && (grid[i + dx] || grid[i + dz])) {
             const key = i * CELLS + j
             if (!diagonals.has(key)) diagonals.set(key, this.line(cells[i], cells[j], clearance, 0, hover))
             if (!diagonals.get(key)) continue
           }
+          seen[j] = stamp
+          cost[j] = total
           prev[j] = i
-          front[tail++] = j
+          heap.push(j, total + gap(j))
         }
       }
     }
@@ -162,6 +274,10 @@ class Navigation {
       from = path[last]
       turns.push(from)
       i = last + 1
+    }
+    if (turns.length > 1) {
+      this.recent.unshift({ from: position(u), goal: position(goal), radius, hover, points: [...turns] })
+      this.recent.length = Math.min(this.recent.length, 16)
     }
     return turns
   }
@@ -388,7 +504,10 @@ export class Game {
     let route = u.route
     if (!route || route.version !== this.nav.version || distance(route.dest, dest) > 2) {
       const goal = { x: clamp(dest.x, d.radius, this.map.WIDTH - d.radius), z: clamp(dest.z, d.radius, this.map.HEIGHT - d.radius) }
-      route = u.route = { dest: position(dest), version: this.nav.version, points: this.nav.path(u, goal) }
+      const points = this.nav.path(u, goal)
+      if (points) route = u.route = { dest: position(dest), version: this.nav.version, points }
+      // An outdated route still leads the right way until its turn comes.
+      else if (!route || distance(route.dest, dest) > 2) return false
     }
     // Multiple vehicles often share a bridge approach. They can leave a
     // waypoint early when their next leg is clear instead of piling onto it.
@@ -595,10 +714,7 @@ export class Game {
     if (len2 > (DEFS[u.kind].range + DEFS[target.kind].radius) ** 2) return false
     // Cliffs screen direct ground fire. Artillery arcs over their crests.
     if (!len2 || u.kind === 'artillery' || DEFS[u.kind].air || DEFS[target.kind].air) return true
-    return !this.map.cliffs.some(p => {
-      const t = ((p.x - u.x) * dx + (p.z - u.z) * dz) / len2
-      return t > 0 && t < 1 && (u.x + t * dx - p.x) ** 2 + (u.z + t * dz - p.z) ** 2 < p.r ** 2
-    })
+    return !this.map.screened(u, target)
   }
 
   acquire(u) {
@@ -783,15 +899,28 @@ export class Game {
       ['colossus', 'lancer', 'bomber', 'tank', 'artillery', 'walker', 'bomber'],
     ][tech.tier]
     const factories = own.filter(u => u.kind === 'factory')
+    // Long distances leave time to claim metal well beyond the starting base.
+    const frontier = WIDTH > 450
+    const engineers = own.filter(u => u.kind === 'engineer')
+    let crew = frontier && this.time > 40 && count('extractor') < 16 ? 3 - engineers.length
+      - factories.reduce((n, f) => n + f.queue.filter(k => k === 'engineer').length, 0) : 0
     let flakNeeded = enemies.filter(u => DEFS[u.kind].air).length - count('flak')
       - factories.reduce((n, f) => n + f.queue.filter(k => k === 'flak').length, 0)
     for (const f of factories) {
       if (f.queue.length < 2) {
-        const kind = flakNeeded > 0 ? 'flak' : design(mix[bot.trained++ % mix.length])
+        const kind = flakNeeded > 0 ? 'flak' : crew-- > 0 ? 'engineer' : design(mix[bot.trained++ % mix.length])
         issue(f, { type: 'produce', kind })
         if (kind === 'flak') flakNeeded--
       }
       if (!f.rally) issue(f, { type: 'rally', x: base.x - 15, z: base.z + 3 })
+    }
+    const claimed = engineers.flatMap(u => u.orders.filter(o => o.type === 'build'))
+    for (const u of engineers) {
+      if (u.orders.length) continue
+      const site = deposits.filter(p => distance(p, base) < WIDTH * 0.42 && !claimed.some(o => distance(o, p) < 1) &&
+        !this.placement(1, 'extractor', p.x, p.z)).sort((a, b) => distance(a, u) - distance(b, u))[0]
+      if (!site || issue(u, { type: 'build', kind: 'extractor', ...position(site) })) continue
+      claimed.push(site)
     }
     const enemyLeader = enemies.find(u => u.kind === 'commander')
     if (enemyLeader) bot.lastSeen = position(enemyLeader)
@@ -847,6 +976,7 @@ export class Game {
     this.events = this.events.filter(e => this.time - e.at <= 0.4)
     this.wrecks = this.wrecks.filter(w => this.time - w.at < 240)
     if (this.bot) this.computer()
+    this.nav.budget = [1, 1]
     const tasks = [[], []]
     for (const u of this.units) {
       if (u.progress < 1 || u.hp <= 0) continue

@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
-import { Game } from './shared/game.js'
+import { Game, prepareMaps } from './shared/game.js'
 import { MAPS } from './shared/map.js'
 import { isFaction } from './shared/defs.js'
 
@@ -43,6 +43,7 @@ function reject(ws, message) {
 
 // A seat belongs to its server-generated resume token, never to a client-supplied team.
 export async function createGameServer({dev = false, disconnectMs = 30000, waitingMs = 900000} = {}) {
+  prepareMaps()
   const rooms = new Map()
   const server = createServer((req, res) => {
     if (req.url === '/healthz') return res.end('ok')

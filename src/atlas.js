@@ -13,7 +13,7 @@ export function chart(field) {
   const canvas=document.createElement('canvas')
   canvas.width=528;canvas.height=384
   const ctx=canvas.getContext('2d'),img=ctx.createImageData(canvas.width,canvas.height)
-  const [ground,water,rock,sand]=palettes[field.id]
+  const [ground,water,rock,sand]=field.chart??palettes[field.theme]
   const scale=canvas.width/W
   let seed=77
   const rand=()=>((seed=Math.imul(1664525,seed)+1013904223|0)>>>0)/4294967296

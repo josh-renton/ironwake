@@ -182,10 +182,12 @@ export class View {
   }
   prepareMap(){
     const {WIDTH:W,HEIGHT:H}=this.field
+    // Fog and minimap pixels per world unit. The fog is redrawn constantly.
+    const res=this.res=Math.min(2,792/W)
     this.mapBG=chart(this.field).canvas
-    this.map.canvas.width=W*2
-    this.map.canvas.height=H*2
-    const fog=document.createElement('canvas');fog.width=W*2;fog.height=H*2
+    this.map.canvas.width=W*res
+    this.map.canvas.height=H*res
+    const fog=document.createElement('canvas');fog.width=W*res;fog.height=H*res
     this.fog=fog.getContext('2d')
     this.fogTexture=new T.CanvasTexture(fog)
     this.fogTexture.generateMipmaps=false;this.fogTexture.minFilter=T.LinearFilter
@@ -201,12 +203,13 @@ export class View {
   updateMap(snap) {
     const {WIDTH:W,HEIGHT:H}=this.field
     const ctx=this.fog
+    ctx.setTransform(this.res,0,0,this.res,0,0)
     ctx.globalCompositeOperation='source-over'
-    ctx.clearRect(0,0,W*2,H*2);ctx.fillStyle='rgba(7,16,33,.59)';ctx.fillRect(0,0,W*2,H*2)
+    ctx.clearRect(0,0,W,H);ctx.fillStyle='rgba(7,16,33,.59)';ctx.fillRect(0,0,W,H)
     ctx.globalCompositeOperation='destination-out'
     for(const u of snap.units){
       if(u.team!==this.team||u.progress<1)continue
-      const x=u.x*2,z=u.z*2,r=DEFS[u.kind].sight*2
+      const x=u.x,z=u.z,r=DEFS[u.kind].sight
       const g=ctx.createRadialGradient(x,z,r*.72,x,z,r*1.09)
       g.addColorStop(0,'#000');g.addColorStop(1,'#0000')
       ctx.fillStyle=g;ctx.fillRect(x-r*1.1,z-r*1.1,r*2.2,r*2.2)
@@ -216,21 +219,22 @@ export class View {
   minimap(snap,selection){
     const {WIDTH:W,HEIGHT:H,deposits,spawns}=this.field
     const ctx=this.map
-    ctx.setTransform(2,0,0,2,0,0)
+    ctx.setTransform(this.res,0,0,this.res,0,0)
     ctx.drawImage(this.mapBG,0,0,W,H);ctx.drawImage(this.fog.canvas,0,0,W,H)
-    const dot=Math.sqrt(W/220)
+    // Marks keep a readable size on screen, however large the field.
+    const dot=W<400?Math.sqrt(W/220):W/295,line=Math.max(1,W/396)
     for(const p of deposits){
       const r=(p.rich?2.2:1.2)*dot
       ctx.fillStyle=p.rich?'#ffcb53':'#d6e6c9'
       ctx.fillRect(p.x-r,p.z-r,r*2,r*2)
     }
     const enemy=spawns[1-this.team]
-    ctx.save();ctx.translate(enemy.x,enemy.z);ctx.rotate(Math.PI*.25);ctx.strokeStyle=this.team?'#54cfff':'#ff7464';ctx.lineWidth=1.5;ctx.strokeRect(-4,-4,8,8);ctx.restore()
+    ctx.save();ctx.translate(enemy.x,enemy.z);ctx.rotate(Math.PI*.25);ctx.strokeStyle=this.team?'#54cfff':'#ff7464';ctx.lineWidth=1.5*line;ctx.strokeRect(-4*line,-4*line,8*line,8*line);ctx.restore()
     ctx.fillStyle=this.team?'#54cfff':'#ff8755'
-    for(const p of snap.contacts)ctx.fillRect(p.x-1.5,p.z-1.5,3,3)
+    for(const p of snap.contacts)ctx.fillRect(p.x-1.5*line,p.z-1.5*line,3*line,3*line)
     for(const u of snap.units){
       const r=dot*(u.kind==='commander'?3.3:DEFS[u.kind].speed?1.9:2.45)
-      ctx.fillStyle='#121c26';ctx.fillRect(u.x-r-.5,u.z-r-.5,2*r+1,r*2+1)
+      ctx.fillStyle='#121c26';ctx.fillRect(u.x-r-.5*line,u.z-r-.5*line,2*r+line,r*2+line)
       ctx.fillStyle=selection.has(u.id)?'#fff':u.team===0?'#36d5ff':'#ff6551'
       ctx.fillRect(u.x-r,u.z-r,2*r,2*r)
     }
@@ -238,7 +242,7 @@ export class View {
     for(const [x,y] of [[0,0],[this.w,0],[this.w,this.h],[0,this.h]]){
       const p=this.point(x,y);ctx.lineTo(p.x,p.z)
     }
-    ctx.closePath();ctx.strokeStyle='#edfbff';ctx.lineWidth=1.1;ctx.stroke()
+    ctx.closePath();ctx.strokeStyle='#edfbff';ctx.lineWidth=1.1*line;ctx.stroke()
   }
   addModel(u,wreck) {
     const model=createModel(u.kind,u.team??0,this.factions[u.team??0])

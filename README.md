@@ -1,6 +1,6 @@
 # Ironwake
 
-A browser-based 3D real-time strategy game. Win by destroying the enemy Commander on one of three battlefields. Choose between two factions. Both teams start with equal resources in mirrored positions. The maps, models, balance and sound effects were made for this game.
+A browser-based 3D real-time strategy game. Win by destroying the enemy Commander on one of six battlefields. Choose between two factions. Both teams start with equal resources in mirrored positions. The maps, models, balance and sound effects were made for this game.
 
 ![Ironwake starting base on Talus Pass](docs/battlefield.png)
 
@@ -98,6 +98,11 @@ Combat units earn experience from damage and kills. Each of the three ranks abov
 | Talus Pass | 220 × 160 | 100% | Three bridges across a pine valley |
 | Frostfall | 308 × 224 | 125% | A rich island between two fjord channels |
 | Ember Rift | 396 × 288 | 80% | A dry central pass with four outer bridges |
+| Greyfen Reach | 616 × 448 | 105% | Wooded lowlands and five bridges |
+| Sable Expanse | 880 × 640 | 90% | A dusk desert with a broad dry pass |
+| Hollow Crown | 1188 × 864 | 135% | A huge frozen island with the richest metal |
+
+The three largest maps are laid out by `node scripts/make-maps.mjs` from outlines in `shared/map.js`. Expect long matches there, with several expansions. The AI trains engineers to claim distant deposits.
 
 ## Verify changes
 

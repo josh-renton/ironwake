@@ -100,7 +100,7 @@ export class Lobby {
       '<button class="map-card" data-field="'+m.id+'" aria-pressed="false">'+
         '<img alt="" src="'+chart(m).preview+'">'+
         '<span class="map-copy"><strong>'+m.name+'</strong><span class="map-stats">'+m.WIDTH+' × '+m.HEIGHT+
-        ' <span>'+icon('wind')+Math.round(m.wind*100)+'%</span></span><span class="map-description">'+m.description+'</span></span>'+
+        ' <span>'+icon('wind')+Math.round(m.wind*100)+'%</span></span></span>'+
         '<span class="map-check">'+icon('check')+'</span></button>'
     ).join('')+'</div><div id="faction-options">'+Object.entries(FACTIONS).map(([id,f])=>
       '<button class="faction-card" data-faction="'+id+'" aria-pressed="false"><img alt="" src="'+this.game.view.images(0,id)[f.swaps.tank??'tank']+'">'+
@@ -120,7 +120,7 @@ export class Lobby {
       this.mapChoice=id
       for(const option of this.modal.querySelectorAll('.map-card'))option.setAttribute('aria-pressed',String(option.dataset.field===id))
       const map=MAPS[id]
-      $('#map-intel').textContent=map.name+' · '+map.deposits.length+' deposits · '+map.rich.length*2+' rich · '+Math.round(map.wind*100)+'% wind'
+      $('#map-intel').innerHTML='<span>'+map.description+'</span>'+map.name+' · '+map.deposits.length+' deposits · '+map.rich.length*2+' rich · '+Math.round(map.wind*100)+'% wind'
     }
     $('#map-options').onclick=e=>{
       const option=e.target.closest('.map-card')

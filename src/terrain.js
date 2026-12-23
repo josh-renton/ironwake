@@ -54,7 +54,7 @@ function roads(map) {
   if(map.id==='talus')return talusRoad
   const {WIDTH:W,HEIGHT:H}=map
   const segments=[]
-  for(const track of tracks[map.id])for(let i=1;i<track.length;i++){
+  for(const track of map.tracks??tracks[map.id])for(let i=1;i<track.length;i++){
     const [x,z]=track[i-1],dx=track[i][0]-x,dz=track[i][1]-z
     const length2=dx*dx+dz*dz
     segments.push({x,z,dx,dz,length2},{x:W-x,z:H-z,dx:-dx,dz:-dz,length2})
@@ -128,15 +128,16 @@ const palette={
 
 function ground(scene,detail,map,surface) {
   const {WIDTH:W,HEIGHT:H,cliffs,shore}=map
-  const frost=map.id==='frost',ember=map.id==='ember'
-  const density=ember?1.46:1.6
+  const frost=map.theme==='frost',ember=map.theme==='ember'
+  // Broad maps use a coarser mesh to keep loading quick and memory modest.
+  const density=Math.min(ember?1.46:1.6,Math.sqrt(1.1e6/(W+60)/(H+60)))
   const geo=map.id==='talus' ? new T.PlaneGeometry(W+60,H+60,528,416) :
     new T.PlaneGeometry(W+60,H+60,Math.ceil((W+60)*density),Math.ceil((H+60)*density))
   geo.rotateX(-Math.PI/2);geo.translate(W/2,0,H/2)
   const {position:p,uv}=geo.attributes
   const cols=new Float32Array(p.count*3)
   const c=new T.Color()
-  const [light,deep,dry,stone,gravel]=palette[map.id].map(col=>new T.Color(col))
+  const [light,deep,dry,stone,gravel]=(map.palette??palette[map.theme]).map(col=>new T.Color(col))
   const rowCliffs=new Map()
   for(let i=0;i<p.count;i++){
     const x=p.getX(i),z=p.getZ(i),bank=shore(x,z),path=surface(x,z)
@@ -160,7 +161,7 @@ function ground(scene,detail,map,surface) {
     c.lerp(stone,clamp((4-edge+f*3+g*3)*.24))
     c.lerp(gravel,clamp(1.15-bank*.54+g*.65)*.86)
     c.lerp(dry,dirt*.93).lerp(gravel,dirt*clamp(1-Math.abs(path-1.48)*1.65)*.58)
-    const shade=map.id==='talus' ? .94+f*.36+g*.42+l*.16 : .99+f*.12+g*.17+l*.12
+    const shade=map.theme==='talus' ? .94+f*.36+g*.42+l*.16 : .99+f*.12+g*.17+l*.12
     c.multiplyScalar(shade*(1-clamp((1-cliff)*.21)*.65))
     c.toArray(cols,i*3)
     p.setY(i,height(x,z,map)+g*.083)
@@ -190,8 +191,8 @@ function river(scene,detail,map) {
   const material=new T.ShaderMaterial({
     uniforms:{
       clock:{value:0},detail:{value:detail},
-      deep:{value:new T.Vector3(...deep[map.id])},
-      shallow:{value:new T.Vector3(...shallow[map.id])},
+      deep:{value:new T.Vector3(...deep[map.theme])},
+      shallow:{value:new T.Vector3(...shallow[map.theme])},
     },
     vertexShader:`
       varying vec2 loc; varying float dist;
@@ -239,7 +240,7 @@ class Batch {
 // Wind cuts ledges into the desert plateaus. The same scaffold forms jagged
 // glacier walls, with fractured blue faces and snow on the upper shelves.
 function outcrop(batch,map,rand,x,z,r,h) {
-  const ice=map.id==='frost'
+  const ice=map.theme==='frost'
   const n=ice?8:11, angle=rand()*6.28, y=height(x,z,map)-.26
   const ridges=ice ?
     [[1,0,0x334c65],[.86,.38,0x536d8a],[.7,.87,0x64889e],[.67,1,0xd4efff]] :
@@ -298,8 +299,11 @@ function cactus(batch,rand,x,y,z,h) {
 
 function wilds(scene,rand,detail,shadows,map,surface) {
   const {WIDTH:W,HEIGHT:H,cliffs,deposits,crossings,riverX,riverWidth,shore}=map
-  const frost=map.id==='frost',ember=map.id==='ember'
+  const frost=map.theme==='frost',ember=map.theme==='ember'
   const tiles=new Map(), ores=new Batch()
+  // Scenery grows with the land, but thins out before it strains the browser.
+  const growth=W*H/{talus:35200,frost:68992,ember:114048}[map.theme]
+  const scatter=Math.min(growth,6),length=H/{talus:160,frost:224,ember:288}[map.theme]
   function tileAt(x,z) {
     const key=Math.floor(x/32)+Math.floor(z/32)*100
     if(!tiles.has(key)) tiles.set(key,{needles:new Batch(),brush:new Batch(),rocks:[]})
@@ -337,7 +341,7 @@ function wilds(scene,rand,detail,shadows,map,surface) {
       rock(a.x+d*Math.sin(ang),a.z+d*Math.cos(ang),w,w*(.7+rand()*1.45),w*(.72+rand()*.52))
     }
   }
-  for(let i=0;i<(frost?1350:ember?930:670);i++){
+  for(let i=0;i<(frost?1350:ember?930:670)*length;i++){
     const z=rand()*H
     if(crossings.some(c=>Math.abs(z-c)<8.8))continue
     if(map.causeway&&Math.abs(z-H/2)<map.causeway)continue
@@ -376,7 +380,7 @@ function wilds(scene,rand,detail,shadows,map,surface) {
       }
     }
   }
-  const groves=frost?[
+  const groves=map.groves??(frost?[
     [19,158,10,14,43],[28,136,9,5,22],[27,184,9,5,42],[54,197,9,6,34],
     [84,193,9,6,20],[97,157,6,12,22],[79,132,9,8,23],[52,126,7,7,28],
     [34,75,15,12,46],[63,46,7,6,29],[91,27,9,8,27],[116,12,10,6,39],
@@ -393,12 +397,12 @@ function wilds(scene,rand,detail,shadows,map,surface) {
     [52,133,8,5,20],[74,136,10,6,35],[78,92,5,9,14],[57,74,8,6,34],[38,69,11,6,41],
     [33,43,12,8,43],[34,19,8,10,26],[71,48,6,8,30],[93,23,8,8,20],[118,127,7,9,28],
     [106,148,16,7,32],[11,60,8,9,36],[10,14,10,11,33],[50,7,8,6,24],[131,94,8,7,17]
-  ]
+  ])
   for(const [x,z,rx,rz,count] of groves)for(let i=0;i<count;i++) {
     const a=rand()*6.28,r=Math.sqrt(rand()), xx=x+Math.sin(a)*rx*r, zz=z+Math.cos(a)*rz*r, h=2.2+(rand()**.74)*5.2
     pine(xx,zz,h);pine(W-xx,H-zz,h)
   }
-  for(let i=0;i<(ember?2700:frost?1900:1380);i++){
+  for(let i=0;i<(ember?2700:frost?1900:1380)*scatter;i++){
     const x=rand()*W,z=rand()*H
     if(shore(x,z)<0)continue
     const w=.12+rand()**4*.38
@@ -419,7 +423,7 @@ function wilds(scene,rand,detail,shadows,map,surface) {
       }
     }
   }
-  for(let i=0;i<12400;i++) {
+  for(let i=0;i<12400*Math.min(growth,3.5);i++) {
     const x=rand()*W,z=rand()*H
     if(shore(x,z)<1 || surface(x,z)<3 || noise(x*.14,z*.14)<-.02)continue
     const brush=onBridge(x,z,.9,map) ? null : tileAt(x,z).brush

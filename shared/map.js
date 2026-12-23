@@ -1,8 +1,13 @@
+import { FRONTIER } from './frontier.js'
+
 // A map is immutable match data. Each room can use a different battlefield
 // without changing collision checks or navigation in any other room.
 const halfWidth = 8.5
 
-function defineMap(config) {
+// Collision checks only look at the cliffs filed under the cell they fall in.
+const BUCKET = 16, REACH = 8
+
+export function defineMap(config) {
   const { WIDTH, HEIGHT, riverX, riverWidth, crossings, spawn, island, causeway } = config
   // A half turn maps every deposit, ridge and starting position onto its twin.
   function mirror(points) {
@@ -12,6 +17,30 @@ function defineMap(config) {
   const deposits = mirror(config.deposits.map(([x,z]) => ({x,z})).concat(
     config.rich.map(([x,z]) => ({x,z,rich:true}))))
   const cliffs = mirror(config.cliffs.map(([x,z,r]) => ({x,z,r})))
+
+  const columns = Math.ceil(WIDTH/BUCKET)+1, rows = Math.ceil(HEIGHT/BUCKET)+1
+  const buckets = Array.from({length:columns*rows}, () => [])
+  for (const p of cliffs) {
+    const r = p.r+REACH
+    for (let j=Math.max(0,Math.floor((p.z-r)/BUCKET)); j<rows && j*BUCKET<=p.z+r; j++)
+      for (let i=Math.max(0,Math.floor((p.x-r)/BUCKET)); i<columns && i*BUCKET<=p.x+r; i++) buckets[j*columns+i].push(p)
+  }
+
+  // True when a cliff stands between two points.
+  function screened(a,b) {
+    const dx=b.x-a.x, dz=b.z-a.z, len2=dx*dx+dz*dz
+    if (!len2) return false
+    const cell = v => Math.max(0,Math.floor(v/BUCKET))
+    for (let j=cell(Math.min(a.z,b.z)); j<=Math.min(rows-1,cell(Math.max(a.z,b.z))); j++) {
+      for (let i=cell(Math.min(a.x,b.x)); i<=Math.min(columns-1,cell(Math.max(a.x,b.x))); i++) {
+        for (const p of buckets[j*columns+i]) {
+          const t=((p.x-a.x)*dx+(p.z-a.z)*dz)/len2
+          if (t>0 && t<1 && (a.x+t*dx-p.x)**2+(a.z+t*dz-p.z)**2 < p.r**2) return true
+        }
+      }
+    }
+    return false
+  }
 
   function shore(x,z) {
     const d = Math.abs(x - riverX(z))
@@ -46,10 +75,11 @@ function defineMap(config) {
   function blocked(x,z,r=0,hover=false) {
     if (x<r || z<r || x>WIDTH-r || z>HEIGHT-r) return true
     if (!hover && shore(x,z)<r && !crossings.some(c=>Math.abs(z-c)<=halfWidth-r)) return true
-    return cliffs.some(p=> (x-p.x)**2+(z-p.z)**2 < (r+p.r)**2)
+    const near = r<=REACH ? buckets[Math.floor(z/BUCKET)*columns+Math.floor(x/BUCKET)] : cliffs
+    return near.some(p=> (x-p.x)**2+(z-p.z)**2 < (r+p.r)**2)
   }
 
-  return { ...config, spawns, deposits, cliffs, shore, blocked, spans, halfWidth }
+  return { theme:config.id, ...config, spawns, deposits, cliffs, shore, blocked, screened, spans, halfWidth }
 }
 
 const talus = defineMap({
@@ -142,6 +172,38 @@ const ember = defineMap({
   ],
 })
 
-export const MAPS = { talus, frost, ember }
+// The frontier maps are laid out by scripts/make-maps.mjs, which reads these
+// outlines and writes the ridges, deposits and roads to frontier.js.
+const ramp = (v,from,to) => Math.max(0,Math.min(1,(v-from)/(to-from)))
+const crown = z => 1-ramp(Math.abs(z-432),110,172)
+export const OUTLINES = [
+  {
+    id:'greyfen', theme:'talus', name:'Greyfen Reach', wind:1.05, WIDTH:616, HEIGHT:448,
+    description:'Wide wooded lowlands with five river bridges. Expand early, then choose which crossings to hold.',
+    spawn:{x:84,z:352}, crossings:[56,140,224,308,392],
+    riverX:z=>308 + 52*Math.sin((z-224)*.0142) + 9*Math.sin((z-224)*.052),
+    riverWidth:z=>13 + 2.6*Math.cos((z-224)*.07) + 1.1*Math.cos((z-224)*.19),
+  },
+  {
+    id:'sable', theme:'ember', name:'Sable Expanse', wind:.9, WIDTH:880, HEIGHT:640,
+    description:'A vast dusk desert. Armies meet at the broad dry pass while raiders slip over the far bridges.',
+    spawn:{x:104,z:520}, crossings:[70,180,460,570], causeway:38,
+    palette:[0xc79a83,0x60404a,0x94655a,0x4a3540,0xd2b39d], chart:[[122,86,82],[38,78,98],[74,48,58],[186,140,120]],
+    riverX:z=>440 + 84*Math.sin((z-320)*.0118) + 13*Math.sin((z-320)*.041),
+    riverWidth:z=>(16+4*Math.cos((z-320)*.05)+1.6*Math.cos((z-320)*.17))*ramp(Math.abs(z-320),37,64),
+  },
+  {
+    id:'crown', theme:'frost', name:'Hollow Crown', wind:1.35, WIDTH:1188, HEIGHT:864,
+    description:'The largest battlefield. A great frozen island holds the richest metal, far from either base.',
+    spawn:{x:132,z:712}, crossings:[80,208,364,500,656,784],
+    riverX:z=>594 + 66*Math.sin((z-432)*.0102) + 11*Math.sin((z-432)*.034),
+    riverWidth:z=>17 + 62*crown(z) + 2.4*Math.cos((z-432)*.08),
+    island:z=>61*crown(z)-2 + 1.6*Math.cos((z-432)*.11),
+  },
+]
+const layout = { deposits:[], rich:[], cliffs:[], tracks:[], groves:[] }
+const frontier = OUTLINES.map(outline => defineMap({ ...outline, ...(FRONTIER[outline.id] ?? layout) }))
+
+export const MAPS = Object.fromEntries([talus, frost, ember, ...frontier].map(map => [map.id, map]))
 // Retain the original map's named exports for callers without a map choice.
 export const { WIDTH, HEIGHT, spawns, crossings, riverX, riverWidth, shore, blocked, cliffs, deposits } = talus

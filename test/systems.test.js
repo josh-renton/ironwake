@@ -117,7 +117,10 @@ for (const map of Object.values(MAPS)) {
       assert.equal(map.blocked(p.x, p.z, DEFS.extractor.radius), false, 'deposit ' + p.x + ',' + p.z)
       assert.ok(map.deposits.some(q => q.x === map.WIDTH - p.x && q.z === map.HEIGHT - p.z && !q.rich === !p.rich))
     }
-    for (const u of g.units) assert.equal(map.blocked(u.x, u.z, DEFS[u.kind].radius), false, u.kind)
+    for (const u of g.units) {
+      assert.equal(map.blocked(u.x, u.z, DEFS[u.kind].radius), false, u.kind)
+      if (u.kind === 'extractor') assert.ok(map.deposits.some(p => Math.hypot(p.x - u.x, p.z - u.z) < 0.5), 'extractor off its deposit')
+    }
     // The widest ground unit must be able to reach the opposing base and
     // the edge of every deposit from its own base.
     const unit = near(g, 'colossus', 8, 8)
@@ -142,4 +145,34 @@ test('every design is listed, described and priced', () => {
     assert.ok(d.metal > 0 && d.energy > 0 && d.time > 0 && d.description, kind)
     assert.ok(d.tier === 1 || TECH[d.tier], kind)
   }
+})
+
+test('a huge order on the largest map is spread out, fair and still arrives', () => {
+  const g = new Game({ mapId: 'crown' })
+  const { spawns } = g.map
+  const armies = [0, 1].map(team => {
+    const list = []
+    for (let r = 10; list.length < 60; r += 4) for (let a = 0; a < 6.28 && list.length < 60; a += 4 / r) {
+      const p = { x: spawns[team].x + Math.sin(a) * r, z: spawns[team].z + Math.cos(a) * r }
+      if (g.nav.clear(p, 2)) list.push(g.add('scout', team, p.x, p.z, 0))
+    }
+    return list
+  })
+  let searches = 0
+  const nearest = g.nav.nearest.bind(g.nav)
+  g.nav.nearest = (...args) => { searches++; return nearest(...args) }
+  // Meet at opposite ends of the island so the armies never fight.
+  const goals = [{ x: 500, z: 250 }, { x: 688, z: 614 }]
+  armies.forEach((list, team) => g.command(team, { type: 'move', ids: list.map(u => u.id), ...goals[team] }))
+  for (let i = 0; i < 40; i++) {
+    searches = 0
+    g.step(0.05)
+    assert.ok(searches <= 2, searches + ' searches in one step')
+  }
+  for (const list of armies) assert.ok(list.every(u => u.route), 'units still waiting after two seconds')
+  frames(g, 100)
+  armies.forEach((list, team) => {
+    const there = list.filter(u => Math.hypot(u.x - goals[team].x, u.z - goals[team].z) < 40).length
+    assert.ok(there > 54, there + ' of 60 arrived')
+  })
 })
