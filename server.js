@@ -5,6 +5,7 @@ import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Game } from './shared/game.js'
+import { MAPS } from './shared/map.js'
 
 const dist = fileURLToPath(new URL('./dist', import.meta.url))
 const mime = {
@@ -71,7 +72,7 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
     const state = room.game ? (interrupted ? 'disconnected' : 'playing')
       : (room.quick ? 'searching' : 'waiting')
     for (const {ws, token, team} of room.seats) {
-      const status = {state, team, code: room.code}
+      const status = {state, team, code: room.code, mapId: room.mapId}
       if (interrupted) status.seconds = Math.ceil((absent.lostAt + disconnectMs - Date.now()) / 1000)
       send(ws, {type: 'status', status, token})
     }
@@ -88,6 +89,8 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
 
   function enter(ws, msg) {
     let room
+    const mapId = msg.mapId ?? 'talus'
+    if (typeof mapId !== 'string' || !Object.hasOwn(MAPS, mapId)) return reject(ws, 'Unknown battlefield.')
     if (msg.type === 'resume') {
       room = rooms.get(msg.code)
       const seat = room?.seats.find(s => s.token === msg.token)
@@ -102,7 +105,7 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
         if (room.game) return reject(ws, 'This match has already started.')
         if (!room.seats[0].ws) return reject(ws, 'Host disconnected. Try again in a moment.')
       } else if (msg.type === 'quick') {
-        room = [...rooms.values()].find(r => r.quick && !r.game && r.seats[0].ws)
+        room = [...rooms.values()].find(r => r.quick && r.mapId === mapId && !r.game && r.seats[0].ws)
       } else if (msg.type !== 'host') {
         return reject(ws, 'Choose how to join a match.')
       }
@@ -110,12 +113,12 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
         if (rooms.size >= 128) return reject(ws, 'Server full. Try again later.')
         let code = makeCode()
         while (rooms.has(code)) code = makeCode()
-        room = {code, quick: msg.type === 'quick', created: Date.now(), seats: [], tick: 0}
+        room = {code, mapId, quick: msg.type === 'quick', created: Date.now(), seats: [], tick: 0}
         rooms.set(code, room)
       }
       ws.seat = {ws, room, token: randomBytes(24).toString('base64url'), team: room.seats.length}
       room.seats.push(ws.seat)
-      if (room.seats.length === 2) room.game = new Game({ai: false})
+      if (room.seats.length === 2) room.game = new Game({ai: false, mapId: room.mapId})
     }
     report(room)
     if (room.game) publish(room)

@@ -1,5 +1,7 @@
 import { $, icon, timeText, toast } from './hud.js'
 import { Network } from './network.js'
+import { MAPS } from '../shared/map.js'
+import { chart } from './atlas.js'
 
 const button=(id,symbol,text,style='standard')=>'<button class="'+style+'" id="'+id+'">'+icon(symbol)+text+'</button>'
 
@@ -12,6 +14,7 @@ export class Lobby {
     $('#pause').onclick=()=>this.pause()
     $('#menu').onclick=()=>this.menu()
     $('#help').onclick=()=>this.help()
+    $('#battlefield').onclick=()=>{if(!game.online)this.battlefields()}
     $('#sound').onclick=()=>{
       const on=!game.sound.enabled
       game.sound.setEnabled(on)
@@ -41,7 +44,7 @@ export class Lobby {
   }
   pause(){
     if(this.game.online)return
-    this.dialog('pause','Skirmish','Game paused','<p>Talus Pass · '+timeText(this.game.snap.time)+'</p><div class="buttons">'+button('resume','play','Resume','cyan')+button('settings','settings','Menu')+'</div>')
+    this.dialog('pause','Skirmish','Game paused','<p>'+this.game.field.name+' · '+timeText(this.game.snap.time)+'</p><div class="buttons">'+button('resume','play','Resume','cyan')+button('settings','settings','Menu')+'</div>')
     $('#resume').onclick=()=>this.hide()
     $('#settings').onclick=()=>this.menu()
     $('#pause').innerHTML=icon('play')
@@ -49,13 +52,14 @@ export class Lobby {
   menu(){
     const live=this.game.online
     this.dialog('settings','Ironwake','Game menu',
-      '<p>'+(live?'Online match in progress. The battle continues while this menu is open.':'Skirmish paused · Talus Pass')+'</p><div class="stack">'+
+      '<p>'+(live?'Online match in progress. The battle continues while this menu is open.':'Skirmish paused · '+this.game.field.name)+'</p><div class="stack">'+
       button('resume','play','Resume','cyan')+button('controls','keyboard','Controls')+
-      (live?button('surrender','exit','Surrender'):button('multi','users','Multiplayer')+button('restart','restart','Restart skirmish'))+'</div>')
+      (live?button('surrender','exit','Surrender'):button('change-field','mountain','Choose battlefield')+button('multi','users','Multiplayer')+button('restart','restart','Restart skirmish'))+'</div>')
     $('#resume').onclick=()=>this.hide()
     $('#controls').onclick=()=>this.help(()=>this.menu())
     if(live)$('#surrender').onclick=()=>this.confirm(true)
     else{
+      $('#change-field').onclick=()=>this.battlefields(()=>this.menu())
       $('#multi').onclick=()=>this.multiplayer()
       $('#restart').onclick=()=>this.game.started?this.confirm(false):this.game.solo()
     }
@@ -80,25 +84,63 @@ export class Lobby {
         ['Pan the camera','Arrows / middle drag'],
         ['Zoom / expand map','Scroll / Tab'],
         ['Find Commander / select army','F / B'],
+        ['Research / resource flow','U / I'],
+        ['Switch build or production tab','V'],
         ['Save / recall a group','Ctrl + 1–9 / 1–9'],
         ['Cancel / pause solo','Esc / Space']
       ].map(([label,value])=>'<div><span>'+label+'</span><b>'+value+'</b></div>').join('')+'</div>'+
       '<p>Select a builder to place structures. Extractors need a metal deposit. Select a factory to queue troops and right-click to set its rally point. Empty reserves slow construction.</p>'+
+      '<p>Build a research lab from the Industry tab. Research unlocks new factory units and power systems. Combat units gain experience for damage and kills. Gold deposits yield more metal.</p>'+
       '<p>On touchscreens, tap a unit then a destination, drag to pan, and pinch to zoom.</p>'+button('back','arrow','Back','cyan'),back)
     $('#back').onclick=back
+  }
+  mapOptions(){
+    return '<div id="map-options">'+Object.values(MAPS).map(m=>
+      '<button class="map-card" data-field="'+m.id+'" aria-pressed="false">'+
+        '<img alt="" src="'+chart(m).preview+'">'+
+        '<span class="map-copy"><strong>'+m.name+'</strong><span class="map-stats">'+m.WIDTH+' × '+m.HEIGHT+
+        ' <span>'+icon('wind')+Math.round(m.wind*100)+'%</span></span><span class="map-description">'+m.description+'</span></span>'+
+        '<span class="map-check">'+icon('check')+'</span></button>'
+    ).join('')+'</div>'
+  }
+  bindMaps(){
+    const choose=id=>{
+      this.mapChoice=id
+      for(const option of this.modal.querySelectorAll('.map-card'))option.setAttribute('aria-pressed',String(option.dataset.field===id))
+      const map=MAPS[id]
+      $('#map-intel').textContent=map.name+' · '+map.deposits.length+' deposits · '+map.rich.length*2+' rich · '+Math.round(map.wind*100)+'% wind'
+    }
+    $('#map-options').onclick=e=>{
+      const option=e.target.closest('.map-card')
+      if(option){choose(option.dataset.field);this.game.sound.play('click')}
+    }
+    choose(this.game.field.id)
+  }
+  battlefields(back=()=>this.hide()){
+    this.dialog('mountain','Solo skirmish','Choose battlefield',
+      this.mapOptions()+'<p id="map-intel"></p>'+
+      (this.game.started?'<p>Starting a new battle ends the current skirmish.</p>':'')+
+      '<div class="buttons">'+button('back','close','Back')+button('begin','play','Start skirmish','cyan')+'</div>',back)
+    $('.dialog').classList.add('map-dialog')
+    this.bindMaps()
+    $('#back').onclick=back
+    $('#begin').onclick=()=>this.game.solo(this.mapChoice)
   }
   multiplayer(code=''){
     const ended=this.game.snap.winner!==null
     const back=()=>ended?this.result():this.hide()
     this.dialog('globe','Online · 1v1','Multiplayer',
-      '<p>Play on Talus Pass. The match starts when both Commanders connect.'+(this.game.started&&!ended?' Joining a match will replace your skirmish.':'')+'</p>'+
-      '<div class="stack">'+button('quick','radio','Quick match','cyan')+button('host','plus','Create private room')+'</div>'+
+      '<p>Choose a battlefield to host or find a match. A room code uses the host’s map.'+(this.game.started&&!ended?' Joining a match will replace your skirmish.':'')+'</p>'+
+      this.mapOptions()+'<p id="map-intel"></p>'+
+      '<div class="buttons">'+button('quick','radio','Quick match','cyan')+button('host','plus','Create private room')+'</div>'+
       '<div class="separator">or join a room</div>'+
       '<form id="join"><input id="invite" maxlength="6" placeholder="Room code" aria-label="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false">'+
       button('enter','arrow','Join','cyan')+'</form>',back)
-    $('#host').onclick=()=>this.net.host()
-    $('#quick').onclick=()=>this.net.quick()
-    if(code)$('#invite').value=code
+    $('.dialog').classList.add('map-dialog','multiplayer')
+    this.bindMaps()
+    $('#host').onclick=()=>this.net.host(this.mapChoice)
+    $('#quick').onclick=()=>this.net.quick(this.mapChoice)
+    if(code){$('#invite').value=code;$('#enter').focus()}
     $('#join').onsubmit=e=>{
       e.preventDefault()
       const code=$('#invite').value.trim().toUpperCase()
@@ -107,7 +149,7 @@ export class Lobby {
     }
   }
   connection(status){
-    const {state,code,team}=status
+    const {state,code,team,mapId}=status
     this.status=status
     const cancel=()=>this.net.close()
     switch(state){
@@ -116,7 +158,7 @@ export class Lobby {
       case 'waiting': {
         const host=state==='waiting'
         const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname)
-        this.dialog('radio','Online · 1v1',host?'Room ready':state==='searching'?'Finding opponent':'Connecting',
+        this.dialog('radio','Online · 1v1'+(mapId?' · '+MAPS[mapId].name:''),host?'Room ready':state==='searching'?'Finding opponent':'Connecting',
           (host?'<p>Share this code with a player on the same server.</p><div id="code">'+code+'</div><div class="buttons">'+
           button('copy','copy','Copy code','cyan')+(local?'':button('share','globe','Copy link'))+'</div>':'')+
           '<p class="waiting">'+icon('radio')+(host?'Waiting for opponent':state==='searching'?'Searching for a player on this server':'Contacting match server')+'</p>'+
@@ -138,14 +180,14 @@ export class Lobby {
       case 'playing':
         this.hide()
         if(!this.game.online){
-          this.game.reset(team,true)
+          this.game.reset(team,true,mapId)
           this.game.sound.play('connect')
           toast(team?'Red team · Match started':'Blue team · Match started')
         }else toast('Connection restored')
         break
       case 'disconnected':
       case 'reconnecting':
-        if(state==='disconnected'&&!this.game.online)this.game.reset(team,true)
+        if(state==='disconnected'&&!this.game.online)this.game.reset(team,true,mapId)
         this.dialog('radio','Network',state==='disconnected'?'Opponent disconnected':'Reconnecting',
           '<p>Waiting up to '+(status.seconds||30)+' seconds to restore the connection. The match is paused.</p>'+
           button('leave','exit',this.game.online?'Surrender':'Cancel'),null)
@@ -170,7 +212,7 @@ export class Lobby {
     this.game.online=false
     const outcome=snap.winner===-1?'Draw':snap.winner===team?'Victory':'Defeat'
     this.dialog(outcome==='Victory'?'trophy':'shield','Match complete',outcome,
-      '<p>Talus Pass · '+timeText(snap.time)+' · '+snap.resources.count+' units and structures remaining</p><div class="buttons">'+
+      '<p>'+this.game.field.name+' · '+timeText(snap.time)+' · '+snap.resources.count+' units and structures remaining</p><div class="buttons">'+
       button('again','restart','New skirmish','cyan')+button('multi','users','Multiplayer')+'</div>',null)
     $('#again').onclick=()=>this.game.solo()
     $('#multi').onclick=()=>this.multiplayer()

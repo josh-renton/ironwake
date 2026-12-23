@@ -1,0 +1,145 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Game } from '../shared/game.js'
+import { DEFS, TECH, BUILD, TRAIN } from '../shared/defs.js'
+import { MAPS } from '../shared/map.js'
+
+const frames = (g, seconds) => { for (let i = 0; i < Math.round(seconds * 20); i++) g.step(0.05) }
+const find = (g, kind, team = 0) => g.units.find(u => u.kind === kind && u.team === team)
+const approx = (a, b, gap = 0.02) => assert.ok(Math.abs(a - b) < gap, a + ' is not close to ' + b)
+const rich = g => Object.assign(g.resources[0], { metal: 1500, energy: 3000 })
+const near = (g, kind, dx, dz, team = 0) => {
+  const { x, z } = g.map.spawns[team]
+  const u = g.add(kind, team, x + dx, z + dz, 0)
+  g.nav.update(g.units)
+  g.updateVision()
+  return u
+}
+
+test('research needs a lab, charges its cost and unlocks designs in order', () => {
+  const g = new Game()
+  const factory = find(g, 'factory')
+  const produce = kind => g.command(0, { type: 'produce', ids: [factory.id], kind })
+  assert.match(g.command(0, { type: 'research' }), /lab/)
+  assert.match(produce('walker'), /Mechanization/)
+  const lab = near(g, 'lab', 1, 14)
+  rich(g)
+  assert.equal(g.command(0, { type: 'research' }), null)
+  assert.match(g.command(0, { type: 'research' }), /already/)
+  const before = g.resources[0].metal
+  frames(g, 12)
+  approx(g.tech[0].progress, 0.5)
+  approx(g.resources[0].metal, before + 12 * 9 - TECH[2].metal / 2, 1)
+  // Losing the only lab pauses the project without discarding it.
+  lab.hp = 0
+  frames(g, 3)
+  approx(g.tech[0].progress, 0.5)
+  for (const dx of [1, 10, 19]) near(g, 'lab', dx, 14)
+  frames(g, 6.5)
+  assert.equal(g.tech[0].tier, 2)
+  assert.equal(g.tech[1].tier, 1)
+  assert.equal(produce('walker'), null)
+  assert.match(produce('colossus'), /Fusion/)
+})
+
+test('an opponent cannot see research, and cancelling resets it', () => {
+  const g = new Game()
+  near(g, 'lab', 1, 14)
+  rich(g)
+  g.command(0, { type: 'research' })
+  frames(g, 4)
+  assert.equal(g.snapshot(0).tech.researching, true)
+  assert.deepEqual(g.snapshot(1).tech, { tier: 1, researching: false, progress: 0, labs: 0 })
+  assert.equal(g.command(0, { type: 'cancelResearch' }), null)
+  assert.equal(g.tech[0].progress, 0)
+})
+
+test('converters use surplus power only and obey their switch', () => {
+  const g = new Game()
+  const converter = near(g, 'converter', 1, 14)
+  frames(g, 0.1)
+  assert.equal(g.resources[0].converters, 0)
+  near(g, 'fusion', 12, 16)
+  frames(g, 0.1)
+  assert.equal(converter.metalRate, DEFS.converter.conversionYield)
+  assert.equal(g.command(0, { type: 'toggle', ids: [converter.id] }), null)
+  frames(g, 0.1)
+  assert.equal(converter.metalRate, 0)
+  assert.ok(g.command(1, { type: 'toggle', ids: [converter.id] }))
+})
+
+test('depots raise storage and spill the excess when destroyed', () => {
+  const g = new Game()
+  const depot = near(g, 'depot', 1, 14)
+  assert.equal(g.resources[0].metalCap, 2500)
+  g.resources[0].metal = 2400
+  depot.hp = 0
+  g.step(0.05)
+  assert.equal(g.resources[0].metalCap, 1500)
+  assert.equal(g.resources[0].metal, 1500)
+})
+
+test('kills promote units, and ranks strengthen their shots', () => {
+  const g = new Game()
+  const tank = find(g, 'tank')
+  const target = g.add('scout', 1, tank.x + 8, tank.z, 0)
+  Object.assign(tank, { xp: 200 })
+  g.updateVision()
+  frames(g, 8)
+  assert.ok(!g.byId.has(target.id))
+  assert.ok(g.units.some(u => u.team === 0 && u.kills === 1))
+  tank.rank = 3
+  tank.cooldown = 0
+  g.projectiles = []
+  g.fire(tank, find(g, 'commander', 1))
+  approx(g.projectiles[0].damage, DEFS.tank.damage * 1.24)
+  approx(tank.cooldown, DEFS.tank.reload * 0.85)
+})
+
+test('weapon roles respect air, ground and armor', () => {
+  const g = new Game()
+  const at = (kind, team, dx) => g.add(kind, team, 60 + dx, 112, 0)
+  const flak = at('flak', 0, 0), lancer = at('lancer', 0, 0), bomber = at('bomber', 1, 9), walker = at('walker', 1, 11)
+  assert.equal(g.inRange(flak, bomber), true)
+  assert.equal(g.inRange(flak, walker), false)
+  assert.equal(g.inRange(lancer, bomber), false)
+  g.units = [lancer, walker]
+  g.updateVision()
+  g.fire(lancer, walker)
+  g.advanceShells(1)
+  approx(walker.hp, DEFS.walker.hp - DEFS.lancer.damage * 2)
+})
+
+for (const map of Object.values(MAPS)) {
+  test(map.name + ' is symmetric, buildable and connected', () => {
+    const g = new Game({ mapId: map.id })
+    for (const p of map.deposits) {
+      assert.equal(map.blocked(p.x, p.z, DEFS.extractor.radius), false, 'deposit ' + p.x + ',' + p.z)
+      assert.ok(map.deposits.some(q => q.x === map.WIDTH - p.x && q.z === map.HEIGHT - p.z && !q.rich === !p.rich))
+    }
+    for (const u of g.units) assert.equal(map.blocked(u.x, u.z, DEFS[u.kind].radius), false, u.kind)
+    // The widest ground unit must be able to reach the opposing base and
+    // the edge of every deposit from its own base.
+    const unit = near(g, 'colossus', 8, 8)
+    for (const goal of [...map.deposits, map.spawns[1]]) {
+      const end = g.nav.path(unit, goal).at(-1)
+      assert.ok(Math.hypot(end.x - goal.x, end.z - goal.z) < 12, 'unreachable ' + goal.x + ',' + goal.z)
+    }
+  })
+
+  test('AI techs up and wins on ' + map.name, () => {
+    const g = new Game({ ai: true, mapId: map.id })
+    let ticks = 0
+    while (g.winner === null && ticks++ < 20 * 900) g.step(0.05)
+    assert.equal(g.winner, 1, 'no result after ' + Math.round(g.time) + 's')
+    assert.ok(g.tech[1].tier > 1)
+  })
+}
+
+test('every design is listed, described and priced', () => {
+  for (const kind of [...BUILD, ...TRAIN]) {
+    const d = DEFS[kind]
+    assert.ok(d.metal > 0 && d.energy > 0 && d.time > 0 && d.description, kind)
+    assert.ok(d.tier === 1 || TECH[d.tier], kind)
+  }
+})

@@ -1,48 +1,64 @@
-import { BUILD, TRAIN, DEFS, canBuild } from './defs.js'
-import { WIDTH, HEIGHT, blocked, cliffs, deposits, spawns } from './map.js'
+import { BUILD, TRAIN, DEFS, TECH, RANKS, canBuild, researchSpeed } from './defs.js'
+import { MAPS } from './map.js'
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const direction = (a, b) => Math.atan2(b.x - a.x, b.z - a.z)
 const clamp = (x, min, max) => Math.min(max, Math.max(min, x))
 const position = ({ x, z }) => ({ x, z })
-const coords = (x, z) => Number.isFinite(x) && Number.isFinite(z) && x >= 0 && z >= 0 && x <= WIDTH && z <= HEIGHT
+const coords = (map, x, z) => Number.isFinite(x) && Number.isFinite(z) && x >= 0 && z >= 0 && x <= map.WIDTH && z <= map.HEIGHT
+const canHit = (u, target) => {
+  const weapon = DEFS[u.kind]
+  return weapon.damage > 0 && !(DEFS[target.kind].air ? weapon.groundOnly : weapon.airOnly)
+}
 const MAX_QUEUE = 24
 const pointOrders = ['move', 'patrol', 'attackMove', 'build', 'rally']
 const targetOrders = ['attack', 'repair', 'reclaim']
-const commands = [...pointOrders, ...targetOrders, 'produce', 'cancel', 'stop']
+const commands = [...pointOrders, ...targetOrders, 'produce', 'cancel', 'stop', 'toggle']
 const opening = [
-  ['commander', 50, 110, 0.68], ['factory', 35, 101, 0], ['generator', 49, 95, 0],
-  ['extractor', 27, 113, 0], ['turret', 66, 98, 2.1], ['radar', 24, 96, 0],
-  ['tank', 62, 111, 2], ['tank', 68, 108, 2.23], ['tank', 63, 116, 1.83],
-  ['scout', 43, 118, 1.63], ['scout', 38, 116, 1.36],
+  ['commander', 0, 0, 0.68], ['factory', -15, -9, 0], ['generator', -1, -15, 0],
+  ['extractor', -23, 3, 0], ['turret', 16, -12, 2.1], ['radar', -26, -14, 0],
+  ['tank', 12, 1, 2], ['tank', 18, -2, 2.23], ['tank', 13, 6, 1.83],
+  ['scout', -7, 8, 1.63], ['scout', -12, 6, 1.36],
 ]
 
 // Ground routes use a clearance grid shared by all mobile ground classes. A
 // straight segment bypasses the grid in clear terrain, preserving fine orders.
 const TILE = 2
-const COLS = Math.floor(WIDTH / TILE)
-const ROWS = Math.floor(HEIGHT / TILE)
-const CELLS = COLS * ROWS
-const cells = Array.from({ length: CELLS }, (_, i) => ({
-  x: (i % COLS + 0.5) * TILE, z: (Math.floor(i / COLS) + 0.5) * TILE,
-}))
-let terrain
+const clearance = DEFS.colossus.radius + 0.1
+const terrainMaps = new WeakMap()
+
+function gridFor(map) {
+  if (terrainMaps.has(map)) return terrainMaps.get(map)
+  const COLS = Math.floor(map.WIDTH / TILE)
+  const ROWS = Math.floor(map.HEIGHT / TILE)
+  const CELLS = COLS * ROWS
+  const cells = Array.from({ length: CELLS }, (_, i) => ({
+    x: (i % COLS + 0.5) * TILE, z: (Math.floor(i / COLS) + 0.5) * TILE,
+  }))
+  const terrain = Uint8Array.from(cells, p => +map.blocked(p.x, p.z, clearance))
+  const result = { COLS, ROWS, CELLS, cells, terrain }
+  terrainMaps.set(map, result)
+  return result
+}
+
 class Navigation {
-  constructor() {
-    terrain ??= Uint8Array.from(cells, p => +blocked(p.x, p.z, 2.15))
+  constructor(map) {
+    this.map = map
+    this.field = gridFor(map)
     this.obstacles = []
     this.version = 0
-    this.prev = new Int32Array(CELLS)
-    this.front = new Int32Array(CELLS)
+    this.prev = new Int32Array(this.field.CELLS)
+    this.front = new Int32Array(this.field.CELLS)
   }
 
   update(units) {
+    const { COLS, ROWS, cells, terrain } = this.field
     this.version++
     this.diagonals = new Map()
     this.obstacles = units.filter(u => !DEFS[u.kind].speed)
     this.grid = terrain.slice()
     for (const u of this.obstacles) {
-      const r = DEFS[u.kind].radius + 2.35
+      const r = DEFS[u.kind].radius + clearance
       for (let z = Math.max(0, Math.floor((u.z - r) / TILE)); z < ROWS && z * TILE <= u.z + r; z++) {
         for (let x = Math.max(0, Math.floor((u.x - r) / TILE)); x < COLS && x * TILE <= u.x + r; x++) {
           const i = z * COLS + x
@@ -53,7 +69,7 @@ class Navigation {
   }
 
   clear(p, radius) {
-    return !blocked(p.x, p.z, radius) && !this.obstacles.some(b =>
+    return !this.map.blocked(p.x, p.z, radius) && !this.obstacles.some(b =>
       (p.x - b.x) ** 2 + (p.z - b.z) ** 2 < (DEFS[b.kind].radius + radius) ** 2)
   }
 
@@ -70,6 +86,7 @@ class Navigation {
     const radius = DEFS[u.kind].radius
     if (DEFS[u.kind].air || this.line(u, goal, radius)) return [goal]
     const { grid, prev, front } = this
+    const { COLS, CELLS, cells } = this.field
     const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE)
     let start = origin
     // A small vehicle may hug a cliff more closely than the common grid.
@@ -108,7 +125,7 @@ class Navigation {
           if (grid[j] || prev[j] !== -1) continue
           if (dx && dz && (grid[i + dx] || grid[i + dz])) {
             const key = i * CELLS + j
-            if (!this.diagonals.has(key)) this.diagonals.set(key, this.line(cells[i], cells[j], 2.1, 0))
+            if (!this.diagonals.has(key)) this.diagonals.set(key, this.line(cells[i], cells[j], clearance, 0))
             if (!this.diagonals.get(key)) continue
           }
           prev[j] = i
@@ -147,15 +164,26 @@ class Navigation {
   }
 }
 
-function stock() {
+function windOutput(map, time) {
+  // A pair of long gust cycles makes the same forecast apply to both teams.
+  return Math.round(map.wind * (15 + 6 * Math.sin(time / 7) + 3 * Math.sin(time / 13)))
+}
+
+const baseStorage = { metalCap: 1500, energyCap: 3000 }
+function stock(map) {
   return {
-    metal: 650, energy: 1200, metalCap: 1500, energyCap: 3000,
+    metal: 650, energy: 1200, ...baseStorage,
     metalRate: 9, energyRate: 32, working: 1, count: opening.length, cap: 120,
+    grossMetal: 9, grossEnergy: 32, metalUse: 0, energyUse: 0, metalDemand: 0, energyDemand: 0,
+    wind: windOutput(map, 0), converters: 0,
   }
 }
 
 export class Game {
-  constructor({ ai = false } = {}) {
+  constructor({ ai = false, mapId = 'talus' } = {}) {
+    if (typeof mapId !== 'string' || !Object.hasOwn(MAPS, mapId)) throw new RangeError('Unknown battlefield')
+    this.mapId = mapId
+    this.map = MAPS[mapId]
     this.time = 0
     this.winner = null
     this.units = []
@@ -164,12 +192,15 @@ export class Game {
     this.events = []
     this.projectiles = []
     this.nextId = 1
-    this.resources = [stock(), stock()]
-    this.nav = new Navigation()
+    this.resources = [stock(this.map), stock(this.map)]
+    this.tech = [0, 1].map(() => ({ tier: 1, researching: false, progress: 0 }))
+    this.nav = new Navigation(this.map)
     this.bot = ai ? { next: 3, wave: 52, waveCount: 0, trained: 0 } : null
     for (const team of [0, 1]) {
+      const spawn = this.map.spawns[team]
+      const sign = team ? -1 : 1
       for (const [kind, x, z, yaw] of opening) {
-        this.add(kind, team, team ? WIDTH - x : x, team ? HEIGHT - z : z, yaw + team * Math.PI)
+        this.add(kind, team, spawn.x + sign * x, spawn.z + sign * z, yaw + team * Math.PI)
       }
     }
     this.nav.update(this.units)
@@ -180,7 +211,11 @@ export class Game {
     const u = {
       id: this.nextId++, kind, team, x, z, yaw, turretYaw: yaw, hp: Math.max(1, DEFS[kind].hp * progress),
       progress, orders: [], queue: [], production: 0, cooldown: 0, vx: 0, vz: 0,
+      xp: 0, rank: 0, kills: 0, metalRate: DEFS[kind].metalRate, energyRate: DEFS[kind].energyRate,
     }
+    if (kind === 'converter') u.enabled = true
+    if (kind === 'extractor' && this.map.deposits.some(p => p.rich && distance(u, p) < 0.5)) u.metalRate = 10
+    if (kind === 'depot' && progress === 1) this.updateStorage(team, 1)
     this.units.push(u)
     this.byId.set(u.id, u)
     return u
@@ -199,6 +234,23 @@ export class Game {
     this.visible = new Set(this.units.filter(u => this.canSee(1 - u.team, u)).map(u => u.id))
   }
 
+  labs(team) {
+    return this.units.filter(u => u.team === team && u.kind === 'lab' && u.progress === 1 && u.hp > 0).length
+  }
+
+  updateStorage(team, change) {
+    const r = this.resources[team]
+    r.metalCap += DEFS.depot.metalStorage * change
+    r.energyCap += DEFS.depot.energyStorage * change
+    r.metal = Math.min(r.metal, r.metalCap)
+    r.energy = Math.min(r.energy, r.energyCap)
+  }
+
+  placement(team, kind, x, z, checkHidden = false) {
+    const units = checkHidden ? this.units : this.units.filter(u => u.team === team || this.visible.has(u.id))
+    return canBuild({ mapId: this.mapId, tech: this.tech[team], units }, kind, x, z)
+  }
+
   // Commands are the only client input. Copy only recognized fields and
   // resolve every participant against the issuing player's current view.
   command(team, order) {
@@ -209,18 +261,41 @@ export class Game {
       this.winner = 1 - team
       return null
     }
+    // Research belongs to the team, so any surviving lab can finish the project.
+    const tech = this.tech[team]
+    if (type === 'research') {
+      if (!TECH[tech.tier + 1]) return 'All technologies unlocked'
+      if (tech.researching) return 'Research already in progress'
+      if (!this.labs(team)) return 'Build a research lab first'
+      tech.researching = true
+      return null
+    }
+    if (type === 'cancelResearch') {
+      if (!tech.researching) return 'No active research'
+      tech.researching = false
+      tech.progress = 0
+      return null
+    }
     if (!commands.includes(type) || !Array.isArray(ids) || !ids.length || ids.length > this.resources[team].cap ||
         !ids.every(Number.isSafeInteger) || typeof append !== 'boolean') return 'Invalid order'
-    if (pointOrders.includes(type) && !coords(x, z)) return 'Choose a point on the map'
+    if (pointOrders.includes(type) && !coords(this.map, x, z)) return 'Choose a point on the map'
     if (targetOrders.includes(type) && !Number.isSafeInteger(target)) return 'Choose a target'
     const own = [...new Set(ids)].map(id => this.byId.get(id)).filter(u => u && u.team === team && u.progress === 1)
     if (!own.length) return 'Select a completed unit'
+
+    if (type === 'toggle') {
+      const converters = own.filter(u => u.kind === 'converter')
+      if (!converters.length) return 'Select a converter'
+      for (const u of converters) u.enabled = !u.enabled
+      return null
+    }
 
     if (type === 'produce' || type === 'cancel' || type === 'rally') {
       const factories = own.filter(u => u.kind === 'factory')
       if (!factories.length) return 'Select a factory'
       if (type === 'produce') {
         if (!TRAIN.includes(kind)) return 'Invalid unit type'
+        if (DEFS[kind].tier > tech.tier) return 'Research ' + TECH[DEFS[kind].tier].name + ' first'
         if (factories.some(u => u.queue.length >= MAX_QUEUE)) return 'Production queue full'
         for (const f of factories) f.queue.push(kind)
       } else if (type === 'cancel') {
@@ -255,7 +330,7 @@ export class Game {
       if (!actors.length) return 'Select a commander or engineer'
     }
     if (type === 'build') {
-      const error = canBuild({ units: this.units.filter(u => u.team === team || this.visible.has(u.id)) }, kind, x, z)
+      const error = this.placement(team, kind, x, z)
       if (error) return error
       if (this.resources[team].count >= this.resources[team].cap) return 'Unit limit reached'
       Object.assign(action, { kind, x, z })
@@ -268,7 +343,7 @@ export class Game {
       action.target = target
     } else if (type === 'attack') {
       if (!subject || subject.team === team || !this.visible.has(target)) return 'Choose a visible enemy'
-      actors = own.filter(u => DEFS[u.kind].damage && !(u.kind === 'artillery' && DEFS[subject.kind].air))
+      actors = own.filter(u => canHit(u, subject))
       if (!actors.length) return 'No weapon can hit that target'
       Object.assign(action, { target, x: subject.x, z: subject.z })
     } else {
@@ -279,6 +354,7 @@ export class Game {
     if (append && actors.some(u => u.orders.length >= MAX_QUEUE)) return 'Order queue full'
     const formation = ['move', 'attackMove', 'patrol'].includes(type)
     const columns = Math.ceil(Math.sqrt(actors.length))
+    const { WIDTH, HEIGHT } = this.map
     if (formation) actors.sort((a, b) => a.z - b.z || a.x - b.x)
     for (let i = 0; i < actors.length; i++) {
       const u = actors[i]
@@ -304,7 +380,7 @@ export class Game {
     const d = DEFS[u.kind]
     let route = u.route
     if (!route || route.version !== this.nav.version || distance(route.dest, dest) > 2) {
-      const goal = { x: clamp(dest.x, d.radius, WIDTH - d.radius), z: clamp(dest.z, d.radius, HEIGHT - d.radius) }
+      const goal = { x: clamp(dest.x, d.radius, this.map.WIDTH - d.radius), z: clamp(dest.z, d.radius, this.map.HEIGHT - d.radius) }
       route = u.route = { dest: position(dest), version: this.nav.version, points: this.nav.path(u, goal) }
     }
     // Multiple vehicles often share a bridge approach. They can leave a
@@ -353,7 +429,7 @@ export class Game {
       if (!target) {
         if (!this.go(u, order, dt, DEFS[order.kind].radius + 6)) return
         if (distance(u, order) > DEFS[order.kind].radius + 6.5) return this.complete(u)
-        if (canBuild(this, order.kind, order.x, order.z)) return this.complete(u)
+        if (this.placement(u.team, order.kind, order.x, order.z, true)) return this.complete(u)
         if (this.units.filter(t => t.team === u.team).length >= this.resources[u.team].cap) return
         target = this.add(order.kind, u.team, order.x, order.z, u.team * Math.PI, 0)
         this.nav.update(this.units)
@@ -395,7 +471,7 @@ export class Game {
       for (let i = 0; i < 16; i++) {
         const angle = yaw + Math.ceil(i / 2) * (i % 2 ? -1 : 1) * Math.PI / 8
         const p = { x: building.x + Math.sin(angle) * r, z: building.z + Math.cos(angle) * r }
-        if (coords(p.x, p.z) && (d.air || this.nav.clear(p, d.radius))) return p
+        if (coords(this.map, p.x, p.z) && (d.air || this.nav.clear(p, d.radius))) return p
       }
     }
     return null
@@ -403,15 +479,26 @@ export class Game {
 
   economy(team, dt, tasks) {
     const r = this.resources[team]
-    let metal = 0, energy = 0, needM = 0, needE = 0
+    const tech = this.tech[team]
+    const converters = []
+    r.wind = windOutput(this.map, this.time)
+    r.grossMetal = r.grossEnergy = 0
     r.count = 0
     for (const u of this.units) {
       if (u.team !== team) continue
       r.count++
       if (u.progress < 1) continue
-      const d = DEFS[u.kind]
-      metal += d.metalRate
-      energy += d.energyRate
+      if (u.kind === 'converter') {
+        converters.push(u)
+        continue
+      }
+      if (u.kind === 'wind') u.energyRate = r.wind
+      r.grossMetal += u.metalRate
+      r.grossEnergy += u.energyRate
+    }
+    if (tech.researching) {
+      const next = TECH[tech.tier + 1]
+      tasks.push({ rate: researchSpeed(this.labs(team)) / next.time, metal: next.metal, energy: next.energy, research: true })
     }
     let availableSlots = r.cap - r.count
     for (const u of this.units) {
@@ -420,18 +507,43 @@ export class Game {
       tasks.push({ target: u, rate: 1 / d.time, metal: d.metal, energy: d.energy, produce: true })
       if (u.production + dt / d.time >= 1) availableSlots--
     }
+    r.metalDemand = r.energyDemand = 0
     for (const t of tasks) {
-      needM += t.metal * t.rate
-      needE += t.energy * t.rate
+      r.metalDemand += t.metal * t.rate
+      r.energyDemand += t.energy * t.rate
     }
-    r.working = Math.min(1, needM ? (r.metal / dt + metal) / needM : 1, needE ? (r.energy / dt + energy) / needE : 1)
-    r.metalRate = metal - needM
-    r.energyRate = energy - needE
+
+    // Converters take only surplus production, never battery reserves. Prioritize
+    // the full cost of existing work even when low metal has slowed it down.
+    r.metalUse = r.energyUse = r.converters = 0
+    const { conversionCost, conversionYield } = DEFS.converter
+    for (const u of converters) {
+      const needsMetal = r.metal < r.metalCap || r.metalDemand > r.grossMetal
+      const active = u.enabled && needsMetal && r.grossEnergy - r.energyDemand >= conversionCost
+      u.metalRate = active ? conversionYield : 0
+      u.energyRate = active ? -conversionCost : 0
+      if (active) {
+        r.grossMetal += conversionYield
+        r.energyDemand += conversionCost
+        r.energyUse += conversionCost
+        r.converters++
+      }
+    }
+    r.working = Math.min(1,
+      r.metalDemand ? (r.metal / dt + r.grossMetal) / r.metalDemand : 1,
+      r.energyDemand ? (r.energy / dt + r.grossEnergy) / r.energyDemand : 1)
     for (const t of tasks) {
       const u = t.target
-      const d = DEFS[u.kind]
       let amount = t.rate * dt * r.working
-      if (t.produce) {
+      if (t.research) {
+        amount = Math.min(1 - tech.progress, amount)
+        tech.progress += amount
+        if (tech.progress >= 1 - 1e-9) {
+          tech.tier++
+          tech.researching = false
+          tech.progress = 0
+        }
+      } else if (t.produce) {
         amount = Math.min(1 - u.production, amount)
         u.production += amount
         if (u.production >= 1 - 1e-9) {
@@ -447,31 +559,36 @@ export class Game {
           }
         }
       } else if (t.repair) {
-        amount = Math.min(d.hp - u.hp, amount)
+        amount = Math.min(DEFS[u.kind].hp - u.hp, amount)
         u.hp += amount
       } else {
+        const d = DEFS[u.kind]
         amount = Math.min(1 - u.progress, amount)
         u.progress += amount
         u.hp = Math.min(d.hp, u.hp + amount * d.hp)
         if (amount > 0 && u.progress >= 1 - 1e-9) {
           u.progress = 1
+          if (u.kind === 'depot') this.updateStorage(team, 1)
           this.event('built', u)
         }
       }
-      metal -= t.metal * amount / dt
-      energy -= t.energy * amount / dt
+      r.metalUse += t.metal * amount / dt
+      r.energyUse += t.energy * amount / dt
     }
-    r.metal = clamp(r.metal + dt * metal, 0, r.metalCap)
-    r.energy = clamp(r.energy + dt * energy, 0, r.energyCap)
+    r.metalRate = r.grossMetal - r.metalUse
+    r.energyRate = r.grossEnergy - r.energyUse
+    r.metal = clamp(r.metal + dt * r.metalRate, 0, r.metalCap)
+    r.energy = clamp(r.energy + dt * r.energyRate, 0, r.energyCap)
   }
 
   inRange(u, target) {
+    if (!canHit(u, target)) return false
     const dx = target.x - u.x, dz = target.z - u.z
     const len2 = dx * dx + dz * dz
     if (len2 > (DEFS[u.kind].range + DEFS[target.kind].radius) ** 2) return false
     // Cliffs screen direct ground fire. Artillery arcs over their crests.
     if (!len2 || u.kind === 'artillery' || DEFS[u.kind].air || DEFS[target.kind].air) return true
-    return !cliffs.some(p => {
+    return !this.map.cliffs.some(p => {
       const t = ((p.x - u.x) * dx + (p.z - u.z) * dz) / len2
       return t > 0 && t < 1 && (u.x + t * dx - p.x) ** 2 + (u.z + t * dz - p.z) ** 2 < p.r ** 2
     })
@@ -482,8 +599,8 @@ export class Game {
     let best = null, score = Infinity
     for (const t of this.units) {
       if (t.team === u.team || !this.visible.has(t.id) || !this.inRange(u, t)) continue
-      if (u.kind === 'artillery' && DEFS[t.kind].air) continue
-      const rank = distance(u, t) + (DEFS[t.kind].damage ? 0 : 50)
+      const preferred = DEFS[u.kind].armorBonus && DEFS[t.kind].armored
+      const rank = distance(u, t) + (DEFS[t.kind].damage ? 0 : 50) - (preferred ? 30 : 0)
       if (rank < score) {
         score = rank
         best = t
@@ -532,17 +649,24 @@ export class Game {
   fire(u, target) {
     const d = DEFS[u.kind]
     const aimTime = distance(u, target) / d.shellSpeed
-    const endX = clamp(target.x + target.vx * aimTime, 0, WIDTH)
-    const endZ = clamp(target.z + target.vz * aimTime, 0, HEIGHT)
-    const x = u.x + Math.sin(u.turretYaw) * d.radius
-    const z = u.z + Math.cos(u.turretYaw) * d.radius
+    const endX = clamp(target.x + target.vx * aimTime, 0, this.map.WIDTH)
+    const endZ = clamp(target.z + target.vz * aimTime, 0, this.map.HEIGHT)
+    const dx = Math.sin(u.turretYaw), dz = Math.cos(u.turretYaw)
     const air = DEFS[target.kind].air
-    this.projectiles.push({
-      id: this.nextId++, kind: u.kind, team: u.team, x, z, y: d.muzzle, startX: x, startZ: z,
-      endX, endZ, air, elapsed: 0, duration: Math.max(0.1, Math.hypot(endX - x, endZ - z) / d.shellSpeed),
-    })
-    u.cooldown = d.reload
-    this.event('fire', { kind: u.kind, team: u.team, x, z })
+    // Each shell keeps the damage earned at launch, even if its shooter dies
+    // or earns a new rank before it lands.
+    const damage = d.damage * (1 + 0.08 * u.rank)
+    for (const offset of d.twin ? [-0.65, 0.65] : [0]) {
+      const x = u.x + dx * d.radius + dz * offset
+      const z = u.z + dz * d.radius - dx * offset
+      this.projectiles.push({
+        id: this.nextId++, kind: u.kind, team: u.team, x, z, y: d.muzzle, startX: x, startZ: z,
+        source: u.id, damage, endX, endZ, air, elapsed: 0,
+        duration: Math.max(0.1, Math.hypot(endX - x, endZ - z) / d.shellSpeed),
+      })
+      this.event('fire', { kind: u.kind, team: u.team, x, z })
+    }
+    u.cooldown = d.reload * (1 - 0.05 * u.rank)
   }
 
   advanceShells(dt) {
@@ -555,12 +679,22 @@ export class Game {
       p.y = d.muzzle * (1 - t) + (p.air ? 4.3 : 1) * t + (p.kind === 'artillery' ? 38 : 2) * t * (1 - t)
       if (t < 1) return true
       this.event('hit', p)
+      const shooter = this.byId.get(p.source)
       for (const u of this.units) {
         const hit = DEFS[u.kind]
-        if (u.team === p.team || hit.air !== p.air) continue
+        if (u.team === p.team || hit.air !== p.air || u.hp <= 0) continue
         const miss = distance(p, u) - hit.radius
-        if (miss <= 0) u.hp -= d.damage
-        else if (miss < d.splash) u.hp -= d.damage * (1 - miss / d.splash)
+        if (miss > 0 && miss >= d.splash) continue
+        const factor = (miss <= 0 ? 1 : 1 - miss / d.splash) * (hit.armored ? d.armorBonus ?? 1 : 1)
+        const dealt = Math.min(u.hp, p.damage * factor)
+        u.hp -= dealt
+        if (!shooter) continue
+        shooter.xp += dealt
+        if (u.hp === 0) {
+          shooter.kills++
+          shooter.xp += 100
+        }
+        while (shooter.xp >= RANKS[shooter.rank + 1]?.xp) shooter.rank++
       }
       return false
     })
@@ -575,6 +709,7 @@ export class Game {
       this.byId.delete(u.id)
       this.resources[u.team].count--
       if (u.kind === 'commander') defeated[u.team] = true
+      if (u.kind === 'depot' && u.progress === 1) this.updateStorage(u.team, -1)
       const d = DEFS[u.kind]
       if (!d.speed) rebuild = true
       const metal = Math.round(d.metal * u.progress * 0.4)
@@ -590,7 +725,7 @@ export class Game {
     const push = (u, x, z) => {
       const d = DEFS[u.kind]
       const p = { x: u.x + x, z: u.z + z }
-      if (d.air ? coords(p.x, p.z) : this.nav.clear(p, d.radius)) Object.assign(u, p)
+      if (d.air ? coords(this.map, p.x, p.z) : this.nav.clear(p, d.radius)) Object.assign(u, p)
     }
     for (let i = 0; i < movers.length; i++) {
       const a = movers[i], da = DEFS[a.kind]
@@ -610,41 +745,69 @@ export class Game {
   computer() {
     const bot = this.bot
     if (this.time < bot.next) return
+    const { deposits, spawns, WIDTH, HEIGHT } = this.map
+    const base = spawns[1]
     bot.next = this.time + 2
     const own = this.units.filter(u => u.team === 1 && u.progress === 1)
     const commander = own.find(u => u.kind === 'commander')
     if (!commander) return
     const issue = (u, action) => this.command(1, { ids: [u.id], ...action })
-    const mix = ['scout', 'tank', 'tank', 'artillery', 'drone', 'tank', 'artillery', 'tank', 'drone']
-    const factories = own.filter(u => u.kind === 'factory')
-    for (const f of factories) {
-      if (f.queue.length < 2) issue(f, { type: 'produce', kind: mix[bot.trained++ % mix.length] })
-      if (!f.rally) issue(f, { type: 'rally', x: 158, z: 57 })
-    }
     const enemies = this.units.filter(u => u.team === 0 && this.visible.has(u.id))
+    const tech = this.tech[1]
+    const count = kind => own.filter(u => u.kind === kind).length
+    if (count('lab') && !tech.researching && tech.tier < 3 && (tech.tier === 1 || count('extractor') >= 3)) {
+      this.command(1, { type: 'research' })
+    }
+    if (bot.tier !== tech.tier) {
+      bot.tier = tech.tier
+      bot.trained = 0
+    }
+    const mix = [
+      [],
+      ['scout', 'tank', 'artillery', 'tank', 'drone', 'tank'],
+      ['walker', 'lancer', 'artillery', 'tank', 'drone', 'walker', 'lancer'],
+      ['colossus', 'lancer', 'bomber', 'tank', 'artillery', 'walker', 'bomber'],
+    ][tech.tier]
+    const factories = own.filter(u => u.kind === 'factory')
+    let flakNeeded = enemies.filter(u => DEFS[u.kind].air).length - count('flak')
+      - factories.reduce((n, f) => n + f.queue.filter(k => k === 'flak').length, 0)
+    for (const f of factories) {
+      if (f.queue.length < 2) {
+        const kind = flakNeeded > 0 ? 'flak' : mix[bot.trained++ % mix.length]
+        issue(f, { type: 'produce', kind })
+        if (kind === 'flak') flakNeeded--
+      }
+      if (!f.rally) issue(f, { type: 'rally', x: base.x - 15, z: base.z + 3 })
+    }
     const enemyLeader = enemies.find(u => u.kind === 'commander')
     if (enemyLeader) bot.lastSeen = position(enemyLeader)
     else if (bot.lastSeen && this.canSee(1, bot.lastSeen)) bot.lastSeen = null
     if (this.canSee(1, spawns[0])) bot.reachedBase = true
-    const raid = enemies.find(u => distance(u, spawns[1]) < 36 && DEFS[u.kind].damage)
+    const raid = enemies.find(u => distance(u, base) < 36 && DEFS[u.kind].damage)
     if (!commander.orders.length && !raid) {
-      const count = kind => own.filter(u => u.kind === kind).length
       const plan = []
-      if (!factories.length) plan.push({ kind: 'factory', x: 185, z: 59 })
-      if (count('extractor') < (this.time < 73 ? 2 : 3)) {
-        for (const site of deposits.filter(p => distance(p, spawns[1]) < 45).sort((a, b) => distance(a, commander) - distance(b, commander))) {
+      const site = (kind, dx, dz) => plan.push({ kind, x: base.x + dx, z: base.z + dz })
+      if (!factories.length) site('factory', 15, 9)
+      if (count('extractor') < (this.time < 20 ? 2 : this.time < 80 ? 3 : 4)) {
+        for (const site of deposits.filter(p => distance(p, base) < 45).sort((a, b) => distance(a, commander) - distance(b, commander))) {
           plan.push({ kind: 'extractor', ...position(site) })
         }
       }
-      if (this.time > 14 && count('generator') < 2) plan.push({ kind: 'generator', x: 179, z: 41 })
-      if (this.time > 32 && count('turret') < 2) plan.push({ kind: 'turret', x: 162, z: 36 })
-      if (this.time > 105 && factories.length < 2) plan.push({ kind: 'factory', x: 177, z: 78 })
-      const site = plan.find(p => !canBuild(this, p.kind, p.x, p.z))
-      if (site) issue(commander, { type: 'build', ...site })
+      if (!count('wind')) site('wind', 9, -9)
+      if (!count('lab') && tech.tier < 3) site('lab', 1, -10)
+      if (count('generator') < 2) site('generator', 18, -11)
+      if (count('turret') < 2) site('turret', -8, -14)
+      if (tech.tier >= 2 && !count('converter')) site('converter', 12, -2)
+      if (tech.tier === 3 && !count('fusion')) site('fusion', 9, -20)
+      if (tech.tier === 3 && factories.length < 2) site('factory', -9, 6)
+      if (tech.tier === 3 && !count('depot')) site('depot', -1, -20)
+      if (tech.tier === 3 && count('converter') < 2) site('converter', 27, 3)
+      const available = plan.find(p => !this.placement(1, p.kind, p.x, p.z))
+      if (available) issue(commander, { type: 'build', ...available })
       else {
         const damaged = own.find(u => u !== commander && u.hp < DEFS[u.kind].hp && distance(commander, u) < 25)
         if (damaged) issue(commander, { type: 'repair', target: damaged.id })
-        else if (distance(commander, spawns[1]) > 6) issue(commander, { type: 'move', ...spawns[1] })
+        else if (distance(commander, base) > 6) issue(commander, { type: 'move', ...base })
       }
     }
     const reserve = own.filter(u => u.kind !== 'commander' && DEFS[u.kind].speed && DEFS[u.kind].damage &&
@@ -657,7 +820,7 @@ export class Game {
       // sightings and sweep the map instead of reading its hidden location.
       const sweep = (bot.waveCount * 7) % 20
       const goal = bot.lastSeen || (!bot.reachedBase && spawns[0]) || enemies[0] ||
-        { x: 22 + 44 * (sweep % 5), z: 20 + 40 * Math.floor(sweep / 5) }
+        { x: WIDTH * (0.5 + sweep % 5) / 5, z: HEIGHT * (0.5 + Math.floor(sweep / 5)) / 4 }
       this.command(1, { ids: force.map(u => u.id), type: 'attackMove', ...position(goal) })
       bot.waveCount++
       bot.wave = this.time + 42
@@ -693,15 +856,18 @@ export class Game {
         if (this.canSee(team, u, 'radar')) contacts.push({ x: Math.round(u.x), z: Math.round(u.z) })
         continue
       }
-      const { id, kind, x, z, yaw, turretYaw, hp, progress } = u
+      const { id, kind, x, z, yaw, turretYaw, hp, progress, xp, rank, kills } = u
       units.push({
         id, kind, team: u.team, x, z, yaw, turretYaw, hp, progress,
+        xp: Math.floor(xp), rank, kills,
+        ...(own && u.progress === 1 ? { metalRate: u.metalRate, energyRate: u.energyRate, enabled: u.enabled } : {}),
         queue: own ? [...u.queue] : [], production: own ? u.production : 0,
         orders: own ? u.orders.map(o => ({ ...o })) : [],
         ...(own && u.rally ? { rally: { ...u.rally } } : {}),
       })
     }
     return {
+      mapId: this.mapId, tech: { ...this.tech[team], labs: this.labs(team) },
       time: this.time, winner: this.winner, resources: { ...this.resources[team] }, units, contacts,
       projectiles: this.projectiles.filter(p => p.team === team || this.canSee(team, p))
         .map(({ id, kind, team, x, z, y }) => ({ id, kind, team, x, z, y })),

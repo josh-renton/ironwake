@@ -10,8 +10,8 @@ export class Network {
     this.endpoint = endpoint || (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'
   }
 
-  host() { this.start({type: 'host'}) }
-  quick() { this.start({type: 'quick'}) }
+  host(mapId = 'talus') { this.start({type: 'host', mapId}) }
+  quick(mapId = 'talus') { this.start({type: 'quick', mapId}) }
   join(code) { this.start({type: 'join', code: code.toUpperCase().trim()}) }
 
   command(order) {

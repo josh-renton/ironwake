@@ -17,6 +17,7 @@
     <div class="logo"><img src="/insignia.svg" alt=""><span>IRON<span>WAKE</span></span></div>
     <div id="economy"></div>
     <div class="gamebar">
+      <button id="tech" class="standard" data-tip="Technology &amp; industry · U" aria-label="Technology"><i data-icon="research"></i><span>Tech I</span><b></b></button>
       <div class="timer"><i data-icon="timer"></i><span id="time">00:00</span></div>
       <button id="online" class="cyan"><i data-icon="users"></i><span>Multiplayer</span></button>
       <button id="pause" class="square" aria-label="Pause" data-tip="Pause game · Space"><i data-icon="pause"></i></button>
@@ -37,7 +38,7 @@
   </div>
   <footer>
     <section class="panel minimap">
-      <div class="caption"><i data-icon="mountain"></i> Talus Pass <span class="line"></span>
+      <div class="caption"><button id="battlefield" aria-label="Choose battlefield" data-tip="Choose battlefield"><i data-icon="mountain"></i><span>Talus Pass</span><i data-icon="down"></i></button><span class="line"></span>
         <button id="expand" aria-label="Expand minimap" data-tip="Expand map · Tab"><i data-icon="expand"></i></button>
       </div>
       <div id="chart"><canvas id="map" width="440" height="320" aria-label="Tactical map"></canvas></div>
@@ -47,6 +48,7 @@
     <section class="panel" id="commands"></section>
   </footer>
   <aside id="queue" hidden></aside>
+  <aside id="systems" hidden></aside>
   <div id="prompt" hidden></div>
   <div id="warning" hidden></div>
   <div id="tooltip" hidden></div>

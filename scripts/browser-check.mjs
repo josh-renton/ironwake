@@ -10,8 +10,9 @@ const url='http://127.0.0.1:'+server.address().port
 const executablePath=process.env.CHROME_PATH
 const browser=await chromium.launch({...(executablePath?{executablePath}:{channel:'chrome'})})
 const errors=[]
-async function player() {
-  const page=await browser.newPage({viewport:{width:1280,height:800}})
+async function player(viewport={width:1280,height:800}) {
+  // Separate contexts keep each player's stored seat and battlefield apart.
+  const page=await (await browser.newContext({viewport})).newPage()
   page.setDefaultTimeout(15000)
   page.on('pageerror',e=>{console.error(e);errors.push(e)})
   await page.goto(url)
@@ -23,7 +24,7 @@ const click=(page,id)=>page.locator('#'+id).click()
 async function picture(page,name) {
   if(process.env.PREVIEW_DIR)await page.screenshot({path:process.env.PREVIEW_DIR+'/'+name+'.png'})
 }
-try {
+async function solo() {
   const a=await player()
   await picture(a,'field')
   await click(a,'help')
@@ -57,9 +58,65 @@ try {
   await click(a,'confirm')
   assert.equal(await a.innerText('#time'),'00:00')
   console.log('Solo build, production queue, selection, group orders and restart passed')
-  const b=await player()
+}
+async function battlefields() {
+  const a=await player()
+  await click(a,'battlefield')
+  await picture(a,'maps')
+  await a.locator('[data-field=ember]').click()
+  await click(a,'begin')
+  assert.equal(await a.innerText('#battlefield span').then(t=>t.toLowerCase()),'ember rift')
+  await a.waitForTimeout(300)
+  await picture(a,'ember')
+  await a.keyboard.press('u')
+  assert.ok(await a.locator('[data-order=research]').isDisabled())
+  await a.keyboard.press('v')
+  assert.equal(await a.locator('.card.locked').count(),2)
+  await a.locator('[data-kind=fusion]').click()
+  await a.locator('#toast',{hasText:'Research Fusion first'}).waitFor()
+  await a.locator('[data-kind=lab]').click()
+  await a.mouse.click(720,355)
+  await a.locator('#supply b',{hasText:'12'}).waitFor()
+  await a.locator('[data-order=research]:not([disabled])').click({timeout:40000})
+  await a.locator('[data-order=cancelResearch]').waitFor()
+  await picture(a,'research')
+  await a.locator('#tech span',{hasText:'Tech II'}).waitFor({timeout:60000})
+  assert.equal(await a.locator('.card.locked').count(),1)
+  await a.keyboard.press('i')
+  await picture(a,'flow')
+  await a.keyboard.press('Escape')
+  await a.locator('#systems').waitFor({state:'hidden'})
+  await click(a,'battlefield')
+  await a.locator('[data-field=frost]').click()
+  await click(a,'begin')
+  assert.equal(await a.innerText('#tech span').then(t=>t.toLowerCase()),'tech i')
+  await a.waitForTimeout(300)
+  await picture(a,'frost')
+  console.log('Battlefield choice, build tabs, locked designs and research passed')
+  await click(a,'online')
+  assert.equal(await a.locator('[data-field=frost]').getAttribute('aria-pressed'),'true')
+}
+async function compact() {
+  const a=await player({width:390,height:844})
+  await a.locator('#tech').click()
+  await a.locator('#systems').waitFor()
+  await picture(a,'phone')
+  const overflow=await a.evaluate(()=>[...document.querySelectorAll('header button, .tabs button, #systems, .card')]
+    .filter(e=>{const r=e.getBoundingClientRect();return r.width&&(r.left<0||r.right>innerWidth+1)}).map(e=>e.id||e.textContent))
+  assert.deepEqual(overflow,[])
+  await a.locator('#tech').click()
+  await click(a,'battlefield')
+  await picture(a,'phone-maps')
+  await a.locator('[data-field=ember]').click()
+  await click(a,'begin')
+  await a.locator('#modal').waitFor({state:'hidden'})
+  console.log('Phone layout passed')
+}
+async function online() {
+  const [a,b]=await Promise.all([player(),player()])
   await click(a,'online')
   await picture(a,'lobby')
+  await a.locator('[data-field=frost]').click()
   await click(a,'host')
   const code=await a.innerText('#code')
   assert.match(code,/^[A-Z2-9]{6}$/)
@@ -68,6 +125,7 @@ try {
   await click(b,'enter')
   await b.locator('#match',{hasText:'Red team'}).waitFor()
   await a.locator('#match',{hasText:'Blue team'}).waitFor()
+  for(const page of [a,b])assert.equal(await page.innerText('#battlefield span').then(t=>t.toLowerCase()),'frostfall')
   await a.mouse.click(712,353,{button:'right'})
   await a.locator('#selection-focus em',{hasText:'Move'}).waitFor()
   await b.keyboard.press('r')
@@ -97,8 +155,13 @@ try {
   await b.locator('#dialog-title',{hasText:'Victory'}).waitFor()
   await click(a,'again')
   assert.equal(await a.innerText('#time'),'00:00')
-  assert.deepEqual(errors,[])
   console.log('Quick play rematch passed')
+}
+try {
+  const results=await Promise.allSettled([solo(),battlefields(),compact(),online()])
+  const failed=results.filter(r=>r.status==='rejected').map(r=>r.reason)
+  if(failed.length)throw new AggregateError(failed,failed.map(e=>e.message).join('\n'))
+  assert.deepEqual(errors,[])
 } finally {
   await browser.close()
   await close()

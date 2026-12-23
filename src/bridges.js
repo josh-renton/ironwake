@@ -1,28 +1,15 @@
 import * as T from 'three'
-import { crossings, riverX, riverWidth } from '../shared/map.js'
+import { MAPS } from '../shared/map.js'
 
-// A crossing must land on both banks at every point along the road. The
-// middle channel cuts diagonally under its bridge, so it gets a longer span.
-const halfWidth = 8.5
-const spans = crossings.map(z => {
-  let left = Infinity, right = -Infinity
-  for (let v = z - halfWidth; v <= z + halfWidth; v += .125) {
-    const x = riverX(v), r = riverWidth(v) + 2.15
-    left = Math.min(left, x - r)
-    right = Math.max(right, x + r)
-  }
-  return { z, left: Math.floor(left * 2) / 2, right: Math.ceil(right * 2) / 2 }
-})
-
-export function onBridge(x, z, padding = 0) {
-  return spans.some(b => Math.abs(z-b.z) <= halfWidth+padding &&
+export function onBridge(x, z, padding = 0, map = MAPS.talus) {
+  return map.spans.some(b => Math.abs(z-b.z) <= map.halfWidth+padding &&
     x >= b.left-padding && x <= b.right+padding)
 }
 
 const iron = 0x303b46, seam = 0x232e36, steel = 0x586773, trim = 0xa0aaab
 const edge = 0xedb648, ivory = 0xe3dec6, amber = -0xffb73a
 
-export function bridges(scene) {
+export function bridges(scene, map = MAPS.talus) {
   const batches = { beam: [], pier: [], deck: [], light: [] }
   const obj = new T.Object3D()
   function beam(color, x, y, z, w, h, d, yaw = 0, type = 'beam') {
@@ -33,7 +20,7 @@ export function bridges(scene) {
     batches[color < 0 ? 'light' : type].push([obj.matrix.clone(), new T.Color(Math.abs(color))])
   }
 
-  for (const { z, left, right } of spans) {
+  for (const { z, left, right } of map.spans) {
     const length = right-left, middle = (left+right)/2
     const count = 2*Math.round(length/8.2), dx = length/count
     // Deep girders under the inset roadway. Slabs finish at y=.23.

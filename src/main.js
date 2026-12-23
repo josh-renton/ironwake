@@ -1,10 +1,12 @@
 import './style.css'
 import { View } from './view.js'
 import { Game } from '../shared/game.js'
-import { DEFS, BUILD, canBuild } from '../shared/defs.js'
-import { deposits, WIDTH, HEIGHT } from '../shared/map.js'
+import { DEFS, BUILD, TECH, canBuild } from '../shared/defs.js'
+import { MAPS } from '../shared/map.js'
 import { Sound } from './audio.js'
 import { $, icon, initHUD, renderHUD, selected, actions, hotkeys, toast } from './hud.js'
+
+const savedField='ironwake.field'
 import { Lobby } from './lobby.js'
 
 const world=$('#world'), map=$('#map')
@@ -17,31 +19,38 @@ class Client {
     this.keys=new Set()
     this.pointers=new Map()
     this.bind()
-    this.solo()
+    let field
+    try{field=localStorage.getItem(savedField)}catch{/* Storage may be disabled. */}
+    this.solo(Object.hasOwn(MAPS,field??'')?field:'talus')
     const code=new URLSearchParams(location.search).get('room')
     if(!this.lobby.net.resumeAfterReload()&&code&&/^[a-z2-9]{6}$/i.test(code))this.lobby.multiplayer(code)
     this.last=performance.now()
     this.frame(this.last)
     $('#loading').hidden=true
   }
-  reset(team,online){
+  reset(team,online,mapId='talus'){
     this.team=team;this.online=online;this.started=online
+    this.field=MAPS[mapId]
+    this.page={build:0,train:0};this.panel=null
     this.acc=0;this.groups={};this.selection=new Set();this.first=true
-    this.view.reset(team)
+    this.view.reset(team,this.field)
     this.clearInput()
     this.lobby.hide()
     $('.minimap').classList.remove('large')
     $('#expand').innerHTML=icon('expand')
     $('#match').textContent=online?'Online 1v1 · '+(team?'Red':'Blue')+' team':'Skirmish · Awaiting orders'
     $('#toast').hidden=true
+    $('#battlefield span').textContent=this.field.name
+    $('#battlefield').disabled=online
     $('#online span').textContent=online?'Online 1v1':'Multiplayer'
     $('#pause').hidden=online
     $('#online').setAttribute('aria-label',online?'Online match':'Multiplayer')
   }
-  solo(){
+  solo(mapId=this.field.id){
     this.lobby.leave()
-    this.reset(0,false)
-    this.sim=new Game({ai:true})
+    this.reset(0,false,mapId)
+    try{localStorage.setItem(savedField,mapId)}catch{/* The choice still applies to this battle. */}
+    this.sim=new Game({ai:true,mapId})
     this.accept(this.sim.snapshot(0))
   }
   accept(snap){
@@ -54,6 +63,11 @@ class Client {
       for(const id of this.selection)if(!remaining.has(id))this.selection.delete(id)
       if(!this.selection.size)this.mode=null
     }
+    if(!this.first&&snap.tech.tier>this.tier){
+      this.sound.play('connect')
+      toast(TECH[snap.tech.tier].name+' complete · New designs unlocked')
+    }
+    this.tier=snap.tech.tier
     this.view.update(snap)
     renderHUD(this,this.view,this.first)
     this.first=false
@@ -104,8 +118,22 @@ class Client {
     this.sound.play(['build','produce'].includes(order.type)?'build':'order')
     return true
   }
+  togglePanel(name){
+    this.panel=this.panel===name?null:name
+    this.sound.play('click')
+    renderHUD(this,this.view)
+  }
+  turnPage(page){
+    const own=selected(this)
+    const list=own.some(u=>DEFS[u.kind].builder)?'build':own.some(u=>u.kind==='factory')?'train':null
+    if(!list)return
+    this.page[list]=page??1-this.page[list]
+    this.sound.play('click')
+    // Leaving a tab also puts away a structure picked from it.
+    this.setMode(null)
+  }
   action(mode){
-    if(['stop','cancel'].includes(mode)){
+    if(['stop','cancel','toggle'].includes(mode)){
       this.command({type:mode});this.setMode(null)
     } else {
       this.sound.play('click');this.setMode(this.mode===mode?null:mode)
@@ -115,7 +143,7 @@ class Client {
     const kind=this.mode
     if(!BUILD.includes(kind))return null
     if(kind==='extractor'){
-      const closest=deposits.reduce((a,b)=>dist(p,a)<dist(p,b)?a:b)
+      const closest=this.field.deposits.reduce((a,b)=>dist(p,a)<dist(p,b)?a:b)
       if(dist(p,closest)<6)p=closest
     }
     return {kind,x:p.x,z:p.z,error:canBuild(this.snap,kind,p.x,p.z)}
@@ -199,7 +227,7 @@ class Client {
   }
   onMap(e){
     const rect=map.getBoundingClientRect()
-    const p={x:Math.min(1,Math.max(0,(e.clientX-rect.left)/rect.width))*WIDTH,z:Math.min(1,Math.max(0,(e.clientY-rect.top)/rect.height))*HEIGHT}
+    const p={x:Math.min(1,Math.max(0,(e.clientX-rect.left)/rect.width))*this.field.WIDTH,z:Math.min(1,Math.max(0,(e.clientY-rect.top)/rect.height))*this.field.HEIGHT}
     if(e.button===2||this.mode&&!BUILD.includes(this.mode)){
       if(e.type==='pointerdown')this.issue(p,null,e.shiftKey)
     }else this.view.focus(p.x,p.z)
@@ -229,9 +257,13 @@ class Client {
     if(k==='escape'){
       if(this.mode)this.setMode(null)
       else if($('.minimap').classList.contains('large'))$('#expand').click()
+      else if(this.panel)this.togglePanel(this.panel)
       else this.lobby.menu()
     }else if(k===' '&&!this.online)this.lobby.pause()
     else if(k==='h')this.lobby.help()
+    else if(k==='u')this.togglePanel('research')
+    else if(k==='i')this.togglePanel('flow')
+    else if(k==='v')this.turnPage()
     else if(k==='tab')$('#expand').click()
     else if(k==='f')$('#locate').click()
     else if(k==='b'){
@@ -288,11 +320,22 @@ class Client {
       const btn=e.target.closest('button:not(:disabled)')
       if(btn)this.action(btn.dataset.action)
     }
+    $('#tech').onclick=()=>this.togglePanel('research')
+    $('#economy').onclick=e=>{if(e.target.closest('#metal,#energy'))this.togglePanel('flow')}
+    $('#systems').onclick=e=>{
+      const btn=e.target.closest('button:not(:disabled)')
+      if(!btn)return
+      const {panel,order}=btn.dataset
+      if(order)this.command({type:order})
+      else this.togglePanel(panel)
+    }
     $('#production').onclick=e=>{
       const btn=e.target.closest('button')
       if(!btn)return
-      const {kind,group}=btn.dataset
-      if(group)this.pick(selected(this).filter(u=>u.kind===group))
+      const {kind,group,page}=btn.dataset
+      if(page)this.turnPage(Number(page))
+      else if(kind&&DEFS[kind].tier>this.snap.tech.tier)this.error('Research '+TECH[DEFS[kind].tier].name+' first')
+      else if(group)this.pick(selected(this).filter(u=>u.kind===group))
       else if(BUILD.includes(kind))this.action(kind)
       else this.command({type:'produce',kind})
     }

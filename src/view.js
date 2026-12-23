@@ -1,15 +1,17 @@
 import * as T from 'three'
 import { createModel, animateModel } from './models.js'
-import { terrain, height, shadeMaterial, rng } from './terrain.js'
+import { terrain, height, shadeMaterial } from './terrain.js'
 import { DEFS } from '../shared/defs.js'
-import { deposits, spawns, WIDTH as W, HEIGHT as H, cliffs, shore, crossings } from '../shared/map.js'
+import { MAPS } from '../shared/map.js'
+import { chart } from './atlas.js'
 
 const theta=.235, s=Math.sin(theta), c=Math.cos(theta), pitch=.803
 const tilt=Math.sin(pitch), lean=Math.cos(pitch)
 const clamp=(n,a,b)=>Math.min(b,Math.max(a,n))
 const turn=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t
 const tau=Math.PI*2
-const tops={commander:6.2,scout:2,tank:2.3,artillery:2.4,engineer:2.4,drone:5.1,factory:5.6,generator:5.4,extractor:4.6,turret:3.7,radar:6.3}
+const tops={commander:6.2,scout:2,tank:2.3,artillery:2.4,engineer:2.4,drone:5.1,factory:5.6,generator:5.4,extractor:4.6,turret:3.7,radar:6.3,
+  lab:7.2,wind:8.4,depot:3.7,converter:5,fusion:6.4,flak:3,walker:5.3,lancer:2,bomber:5.4,colossus:3.2}
 
 export class View {
   constructor(sound) {
@@ -32,16 +34,14 @@ export class View {
     const rim=new T.DirectionalLight(0xd9f0ff,.6)
     rim.position.set(4,5,-7)
     this.scene.add(sun,sun.target,rim,new T.HemisphereLight(0xe0efff,0xb5b094,1.46))
-    this.clock=terrain(this.scene)
     this.shade=shadeMaterial()
     this.shadePlane=new T.PlaneGeometry(2,2).rotateX(-Math.PI/2)
     this.blueprint=['#ff5d4f','#43ffca'].map(color=>new T.MeshBasicMaterial({color,transparent:true,opacity:.53,depthWrite:false}))
     this.rubble=new T.MeshStandardMaterial({color:0x393839,roughness:1})
     this.units=new Map()
     this.fx=[]; this.shots=new Map()
-    this.prepareMap()
     this.portraits=this.makePortraits()
-    this.reset(0)
+    this.reset(0,MAPS.talus)
     this.resize()
   }
   makePortraits() {
@@ -81,7 +81,29 @@ export class View {
     }
     return result
   }
-  reset(team) {
+  reset(team,field) {
+    this.preview(null)
+    if(this.field!==field){
+      if(this.land) {
+        const resources=new Set()
+        this.land.traverse(o=>{
+          if(o.geometry)resources.add(o.geometry)
+          if(o.isInstancedMesh)resources.add(o)
+          if(o.material){
+            resources.add(o.material)
+            if(o.material.map)resources.add(o.material.map)
+          }
+        })
+        this.scene.remove(this.land)
+        for(const resource of resources)resource.dispose()
+      }
+      this.field=field
+      this.land=new T.Group()
+      this.scene.add(this.land)
+      this.clock=terrain(this.land,field)
+      this.prepareMap()
+    }
+    const {spawns}=field
     for(const entry of this.units.values())this.scene.remove(entry.model,entry.shadow)
     this.units.clear();this.fx.length=0;this.shots.clear()
     this.team=team;this.lastEvent=0;this.zoom=1
@@ -111,28 +133,28 @@ export class View {
     this.sun.position.set(this.x-85,119,this.z-51)
   }
   focus(x,z){
-    this.x=clamp(x,0,W);this.z=clamp(z,0,H);this.sync()
+    this.x=clamp(x,0,this.field.WIDTH);this.z=clamp(z,0,this.field.HEIGHT);this.sync()
   }
   pan(dx,dy){
     this.focus(this.x+(dx*c+dy*s/tilt)/this.scale,this.z+(dy*c/tilt-dx*s)/this.scale)
   }
   zoomAt(f,x=this.w/2,y=this.h/2){
     const a=this.point(x,y)
-    this.zoom=clamp(this.zoom*f,.49,2.45);this.sync()
+    this.zoom=clamp(this.zoom*f,.49*Math.sqrt(220/this.field.WIDTH),2.45);this.sync()
     const b=this.point(x,y)
     this.focus(this.x+a.x-b.x,this.z+a.z-b.z)
   }
-  project({x,z},y=height(x,z)){
+  project({x,z},y=height(x,z,this.field)){
     const dx=x-this.x,dz=z-this.z
     return {x:this.w/2+this.scale*(dx*c-dz*s),y:this.h/2+this.scale*((dx*s+dz*c)*tilt-y*lean)}
   }
   point(px,py){
     const dx=(px-this.w/2)/this.scale,dz=(py-this.h/2)/this.scale/tilt
-    const x=this.x+dx*c+dz*s,z=this.z+dz*c-dx*s,dy=height(x,z)*lean/tilt
+    const x=this.x+dx*c+dz*s,z=this.z+dz*c-dx*s,dy=height(x,z,this.field)*lean/tilt
     return {x:x+dy*s,z:z+dy*c}
   }
   screen(u){
-    return this.project(u,height(u.x,u.z)+(u.kind==='drone'?4:tops[u.kind]*.4))
+    return this.project(u,height(u.x,u.z,this.field)+(DEFS[u.kind].air?DEFS[u.kind].muzzle:tops[u.kind]*.4))
   }
   pick(x,y,units){
     let closest=1.1,hit=null
@@ -146,34 +168,25 @@ export class View {
     return hit
   }
   prepareMap(){
-    const canvas=document.createElement('canvas')
-    canvas.width=W*2;canvas.height=H*2
-    const ctx=canvas.getContext('2d'),rand=rng(72)
-    const data=ctx.createImageData(canvas.width,canvas.height)
-    for(let i=0;i<data.data.length;i+=4){
-      const x=(i/4%canvas.width)/2,z=Math.floor(i/4/canvas.width)/2
-      const bank=shore(x,z),cliff=cliffs.find(a=>(a.x-x)**2+(a.z-z)**2<a.r**2)
-      const ford=crossings.some(c=>Math.abs(z-c)<8.5)
-      const color=bank<0&&!ford?[24,63,81]:cliff?[79,79,69]:bank<1?[119,130,96]:[80,106,75]
-      const k=cliff?.64+.7*rand():.89+height(x,z)*.21+rand()*.23
-      data.data.set([...color.map(a=>a*k),255],i)
-    }
-    ctx.putImageData(data,0,0)
-    this.mapBG=canvas
+    const {WIDTH:W,HEIGHT:H}=this.field
+    this.mapBG=chart(this.field).canvas
+    this.map.canvas.width=W*2
+    this.map.canvas.height=H*2
     const fog=document.createElement('canvas');fog.width=W*2;fog.height=H*2
     this.fog=fog.getContext('2d')
     this.fogTexture=new T.CanvasTexture(fog)
     this.fogTexture.generateMipmaps=false;this.fogTexture.minFilter=T.LinearFilter
     const mat=new T.MeshBasicMaterial({map:this.fogTexture,transparent:true,depthWrite:false,depthTest:false})
     const veil=new T.Mesh(new T.PlaneGeometry(W,H).rotateX(-Math.PI/2),mat)
-    veil.position.set(W/2,.1,H/2);veil.renderOrder=5;this.scene.add(veil)
+    veil.position.set(W/2,.1,H/2);veil.renderOrder=5;this.land.add(veil)
     const shade=new T.MeshBasicMaterial({color:0x0b1622,opacity:.87,transparent:true,depthWrite:false,depthTest:false})
     for(const [x,z,w,h] of [[-18,H/2,36,H+72],[W+18,H/2,36,H+72],[W/2,-18,W,36],[W/2,H+18,W,36]]){
       const edge=new T.Mesh(new T.PlaneGeometry(w,h).rotateX(-Math.PI/2),shade)
-      edge.position.set(x,0,z);edge.renderOrder=5;this.scene.add(edge)
+      edge.position.set(x,0,z);edge.renderOrder=5;this.land.add(edge)
     }
   }
   updateMap(snap) {
+    const {WIDTH:W,HEIGHT:H}=this.field
     const ctx=this.fog
     ctx.globalCompositeOperation='source-over'
     ctx.clearRect(0,0,W*2,H*2);ctx.fillStyle='rgba(7,16,33,.59)';ctx.fillRect(0,0,W*2,H*2)
@@ -188,22 +201,22 @@ export class View {
     this.fogTexture.needsUpdate=true
   }
   minimap(snap,selection){
+    const {WIDTH:W,HEIGHT:H,deposits,spawns}=this.field
     const ctx=this.map
     ctx.setTransform(2,0,0,2,0,0)
     ctx.drawImage(this.mapBG,0,0,W,H);ctx.drawImage(this.fog.canvas,0,0,W,H)
-    ctx.strokeStyle='#bde3ff25';ctx.lineWidth=.6;ctx.beginPath()
-    for(let x=20;x<W;x+=20){ctx.moveTo(x,0);ctx.lineTo(x,H)}
-    for(let y=20;y<H;y+=20){ctx.moveTo(0,y);ctx.lineTo(W,y)}
-    ctx.stroke()
+    const dot=Math.sqrt(W/220)
     for(const p of deposits){
-      ctx.fillStyle='#cfd5ad';ctx.fillRect(p.x-1,p.z-1,2,2)
+      const r=(p.rich?2.2:1.2)*dot
+      ctx.fillStyle=p.rich?'#ffcb53':'#d6e6c9'
+      ctx.fillRect(p.x-r,p.z-r,r*2,r*2)
     }
     const enemy=spawns[1-this.team]
     ctx.save();ctx.translate(enemy.x,enemy.z);ctx.rotate(Math.PI*.25);ctx.strokeStyle=this.team?'#54cfff':'#ff7464';ctx.lineWidth=1.5;ctx.strokeRect(-4,-4,8,8);ctx.restore()
     ctx.fillStyle=this.team?'#54cfff':'#ff8755'
     for(const p of snap.contacts)ctx.fillRect(p.x-1.5,p.z-1.5,3,3)
     for(const u of snap.units){
-      const r=u.kind==='commander'?3.3:DEFS[u.kind].speed?1.9:2.45
+      const r=dot*(u.kind==='commander'?3.3:DEFS[u.kind].speed?1.9:2.45)
       ctx.fillStyle='#121c26';ctx.fillRect(u.x-r-.5,u.z-r-.5,2*r+1,r*2+1)
       ctx.fillStyle=selection.has(u.id)?'#fff':u.team===0?'#36d5ff':'#ff6551'
       ctx.fillRect(u.x-r,u.z-r,2*r,2*r)
@@ -220,7 +233,7 @@ export class View {
     const r=DEFS[u.kind].radius
     shadow.scale.setScalar(r*1.58)
     if(wreck){
-      if(u.kind==="drone")model.getObjectByName("airframe").position.y=.31
+      if(DEFS[u.kind].air)model.getObjectByName("airframe").position.y=.31
       model.traverse(o=>{if(o.isMesh)o.material=this.rubble})
       model.rotation.z=.42
       model.scale.set(.77,.27,.78)
@@ -271,7 +284,7 @@ export class View {
     }
     if(!plan)return
     this.ghost.traverse(o=>{if(o.isMesh){o.material=this.blueprint[+!plan.error];o.castShadow=false}})
-    this.ghost.position.set(plan.x,height(plan.x,plan.z)+.2,plan.z)
+    this.ghost.position.set(plan.x,height(plan.x,plan.z,this.field)+.2,plan.z)
   }
   draw(state,t,dt) {
     const {snap,selection,hover,plan,drag,mode}=state
@@ -281,14 +294,16 @@ export class View {
       const u=o.target,m=o.model
       const moving=Math.hypot(u.x-o.x,u.z-o.z)>.028
       o.x+=(u.x-o.x)*k;o.z+=(u.z-o.z)*k
-      const y=height(o.x,o.z)
+      const y=height(o.x,o.z,this.field)
       o.shadow.position.set(o.x,y+.085,o.z)
       m.position.set(o.x,y,o.z)
       if(u.yaw==null)continue
       o.yaw=turn(o.yaw,u.yaw,k*.82);o.aim=turn(o.aim,u.turretYaw,k)
       m.rotation.y=o.yaw
       m.scale.y=.12+.88*u.progress
-      animateModel(m,t,moving,o.aim-o.yaw)
+      if(u.kind==='wind')o.spin=(o.spin||0)+dt*snap.resources.wind/15
+      const clock=u.kind==='wind'?o.spin:u.kind==='converter'&&u.progress===1&&!u.metalRate?0:t
+      animateModel(m,clock,moving,o.aim-o.yaw)
     }
     this.preview(plan)
     this.renderer.render(this.scene,this.camera)
@@ -305,15 +320,26 @@ export class View {
         const col=enemy?'#ff6f56':sel?'#70f5ff':'#dafaff'
         this.ring(base,group?r*.79:r,group?col+'d0':col,sel&&!group)
         if(sel&&!group)this.orders(u,snap,t)
-        if(sel&&(mode==='attackMove'||u.kind==='turret'||u.kind==='radar')){
+        if(sel&&!group&&(mode==='attackMove'||u.kind==='turret'||u.kind==='radar')){
           const radius=d.range||d.radar
           if(radius)this.ring(base,radius*this.scale,'#ffcc796e',false,true)
         }
       }
       if(!enemy&&d.builder&&u.orders.length)this.beam(u,snap,t)
       const ratio=u.hp/d.hp
+      if(u.rank>0){
+        const top=this.project(o,height(o.x,o.z,this.field)+tops[u.kind]+.75+d.radius*.2)
+        const x=top.x+clamp((d.radius+1)*this.scale*1.2,31,76)/2+10
+        ctx.save()
+        ctx.strokeStyle='#ffdb74';ctx.shadowColor='#06121a';ctx.shadowBlur=3;ctx.lineWidth=2
+        for(let i=0;i<u.rank;i++){
+          const y=top.y-1-i*4
+          ctx.beginPath();ctx.moveTo(x-4,y);ctx.lineTo(x,y-2.7);ctx.lineTo(x+4,y);ctx.stroke()
+        }
+        ctx.restore()
+      }
       if((sel&&!group)||enemy||hover===u.id||ratio<.999||u.progress<1||u.production>0){
-        const p=this.project(o,height(o.x,o.z)+tops[u.kind]*(.12+.88*u.progress)+.75+d.radius*.2)
+        const p=this.project(o,height(o.x,o.z,this.field)+tops[u.kind]*(.12+.88*u.progress)+.75+d.radius*.2)
         const width=clamp((d.radius+1)*this.scale*1.2,31,76), x=Math.round(p.x-width/2),y=Math.round(p.y)-4
         ctx.fillStyle='#071513ce';ctx.fillRect(x-2,y-2,width+4,7)
         ctx.fillStyle=enemy?'#ff7560':ratio>.48?'#72f599':ratio>.23?'#ffcb63':'#ff6756'
@@ -416,16 +442,16 @@ export class View {
   }
   markDeposits(snap,mode,t) {
     const ctx=this.overlay
-    for(const v of deposits){
+    for(const v of this.field.deposits){
       const p=this.project(v)
       if(p.x<0||p.x>this.w||p.y<0||p.y>this.h||snap.units.some(u=>u.kind==='extractor'&&Math.hypot(u.x-v.x,u.z-v.z)<1))continue
       if(mode==='extractor')this.ring(p,3*this.scale+Math.sin(t*4)*3,'#9bff97',true)
       ctx.save();ctx.translate(p.x,p.y-1.65*this.scale)
-      ctx.lineWidth=1.25;ctx.fillStyle='#102322de';ctx.strokeStyle='#b7f7d4'
+      ctx.lineWidth=1.25;ctx.fillStyle='#102322de';ctx.strokeStyle=v.rich?'#ffce5c':'#b7f7d4'
       ctx.beginPath()
       for(let i=0;i<6;i++)ctx.lineTo(10*Math.sin(i*tau/6),10*Math.cos(i*tau/6))
       ctx.closePath();ctx.fill();ctx.stroke()
-      ctx.fillStyle='#adffce';ctx.beginPath();ctx.moveTo(-5,2);ctx.lineTo(-2,-3);ctx.lineTo(4,-3);ctx.lineTo(5,2);ctx.fill()
+      ctx.fillStyle=v.rich?'#ffce5c':'#adffce';ctx.beginPath();ctx.moveTo(-5,2);ctx.lineTo(-2,-3);ctx.lineTo(4,-3);ctx.lineTo(5,2);ctx.fill()
       ctx.restore()
     }
   }
@@ -449,7 +475,7 @@ export class View {
       const ping=e.type==='ping'||e.type==='built',big=e.type==='explode',hit=e.type==='hit'
       const f=e.t/(ping?.56:big?1.55:hit?.38:.16)
       if(f>=1)return false
-      const p=this.project(e,height(e.x,e.z)+(e.type==='fire'?DEFS[e.kind].muzzle:.8))
+      const p=this.project(e,height(e.x,e.z,this.field)+(e.type==='fire'?DEFS[e.kind].muzzle:.8))
       ctx.save();ctx.globalAlpha=1-f
       if(ping){
         this.ring(p,(.5+f*2)*this.scale,e.red?'#ff7052':'#92ffed',true)

@@ -1,6 +1,6 @@
 # Ironwake
 
-A browser-based 3D real-time strategy game. Win by destroying the enemy Commander on Talus Pass. Both teams have the same roster, starting resources and mirrored positions. The map, models, balance and sound effects were made for this game.
+A browser-based 3D real-time strategy game. Win by destroying the enemy Commander on one of three battlefields. Both teams have the same roster, starting resources and mirrored positions. The maps, models, balance and sound effects were made for this game.
 
 ![Ironwake starting base on Talus Pass](docs/battlefield.png)
 
@@ -18,7 +18,7 @@ Open [the local game](http://localhost:5173). For development, `npm run dev` run
 
 ## Play with a friend
 
-Open **Multiplayer → Create private room**. Both players must use the same server. Have the other player open its URL, enter the six-character room code and choose **Join**. Away from localhost you can also copy an invite link. **Quick match** pairs the next two players waiting on that server. The battle starts immediately when both seats are filled.
+Open **Multiplayer → Create private room**. Both players must use the same server. Have the other player open its URL, enter the six-character room code and choose **Join**. Away from localhost you can also copy an invite link. The host's battlefield is used for the room. **Quick match** pairs the next two players waiting for the same battlefield on that server. The battle starts immediately when both seats are filled.
 
 - To try both seats on one machine, use two browser windows.
 - For LAN play, start the production server and use its LAN address on port 5173 from both devices.
@@ -59,6 +59,9 @@ The solo skirmish waits for your first order. Select the Commander and build an 
 | Move, attack a visible enemy, repair an ally or reclaim a wreck | Right-click |
 | Attack while advancing | A, then click terrain or the minimap |
 | Build a structure or train a unit | Select a builder or factory and use Q, W, E, R or T |
+| Switch build or production tab | V |
+| Open research / resource flow | U / I |
+| Switch converters on or off | O |
 | Queue another order | Hold Shift while issuing it |
 | Set a rally point | Select the factory and right-click |
 | Remove a unit from the production queue | Click its queued portrait |
@@ -73,6 +76,20 @@ On touchscreens, tap an ally and then tap terrain or an enemy. Drag to pan, pinc
 
 Metal and energy flow continuously. The top bar shows reserves, storage caps and net rates. Empty reserves slow work proportionally. Builders can resume or assist construction with Repair. The population cap includes structures. Radar shows distant contacts on the minimap. Cliffs block direct ground fire. Gunships can cross water, and artillery fires over cliffs with a spotter. The diamond on the map marks the other team's starting position.
 
+## Technology, power and veterans
+
+Build a Research Lab from the **Industry** tab, then open research with U. Mechanization unlocks the Atlas walker, Lancer railgun and Converter. Fusion unlocks the Tempest bomber, Colossus siege tank and Fusion reactor. Extra labs speed up research, up to three. Progress stops while a team has no lab.
+
+Wind turbines are cheap, but their output rises and falls with the weather and differs by battlefield. Depots raise storage limits. Converters turn surplus energy into metal and stand by when power is needed elsewhere. Extractors on gold deposits yield more metal.
+
+Combat units earn experience from damage and kills. Each of the three ranks above Recruit adds damage and shortens reloads.
+
+| Battlefield | Size | Wind | Character |
+| --- | --- | --- | --- |
+| Talus Pass | 220 × 160 | 100% | Three bridges across a pine valley |
+| Frostfall | 308 × 224 | 125% | A rich island between two fjord channels |
+| Ember Rift | 396 × 288 | 80% | A dry central pass with four outer bridges |
+
 ## Verify changes
 
 ```sh
@@ -80,7 +97,7 @@ npm test
 npm run test:browser
 ```
 
-The first suite covers simulation and loopback WebSocket behavior. The second builds the production client and uses two isolated Chrome sessions to play, host a room, join it, issue orders, surrender and rematch. It uses installed Chrome by default. Set `CHROME_PATH` for a different Chromium executable and `PREVIEW_DIR` to save screenshots. The Docker recipe is separate from these tests.
+The first suite covers simulation and loopback WebSocket behavior. The second builds the production client and uses isolated Chrome sessions to play solo, change battlefields, research, check a phone layout, and host, join, surrender and rematch online. It uses installed Chrome by default. Set `CHROME_PATH` for a different Chromium executable and `PREVIEW_DIR` to save screenshots. The Docker recipe is separate from these tests.
 
 ## Design references
 
