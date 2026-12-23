@@ -1,0 +1,28 @@
+{
+  "name": "ironwake",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "node server.js --dev",
+    "build": "vite build",
+    "start": "node server.js",
+    "test": "node --test",
+    "test:browser": "npm run build && node scripts/browser-check.mjs"
+  },
+  "dependencies": {
+    "@fontsource/barlow": "^5.2.6",
+    "@fontsource/barlow-condensed": "^5.2.6",
+    "@fontsource/rajdhani": "^5.2.6",
+    "lucide": "^0.545.0",
+    "three": "^0.180.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "vite": "^7.1.7"
+  }
+}

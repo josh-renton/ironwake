@@ -1,0 +1,178 @@
+import { $, icon, timeText, toast } from './hud.js'
+import { Network } from './network.js'
+
+const button=(id,symbol,text,style='standard')=>'<button class="'+style+'" id="'+id+'">'+icon(symbol)+text+'</button>'
+
+export class Lobby {
+  constructor(game) {
+    this.game=game
+    this.modal=$('#modal')
+    this.net=new Network(s=>this.connection(s),s=>this.receive(s),e=>game.error(e))
+    $('#online').onclick=()=>game.online?this.menu():this.multiplayer()
+    $('#pause').onclick=()=>this.pause()
+    $('#menu').onclick=()=>this.menu()
+    $('#help').onclick=()=>this.help()
+    $('#sound').onclick=()=>{
+      const on=!game.sound.enabled
+      game.sound.setEnabled(on)
+      if(on)game.sound.play('click')
+      $('#sound').innerHTML=icon(on?'volume':'mute')
+      $('#sound').dataset.tip=on?'Mute sound':'Enable sound'
+      $('#sound').setAttribute('aria-label',$('#sound').dataset.tip)
+    }
+    this.modal.addEventListener('click',e=>{if(e.target===this.modal)this.dismiss?.()})
+  }
+  get open(){return !this.modal.hidden}
+  hide(){
+    this.modal.hidden=true;this.modal.innerHTML=''
+    this.dismiss=null
+    $('#pause').innerHTML=icon('pause')
+    $('#tooltip').hidden=true
+  }
+  dialog(symbol,label,title,body,dismiss=()=>this.hide()){
+    this.game.clearInput()
+    this.modal.hidden=false
+    this.modal.innerHTML='<section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">'+
+      '<div class="caption">'+icon(symbol)+label+'<span class="line"></span>'+(dismiss?'<button id="dismiss" aria-label="Close">'+icon('close')+'</button>':'')+'</div>'+
+      '<h1 id="dialog-title">'+title+'</h1>'+body+'</section>'
+    this.dismiss=dismiss
+    if(dismiss)$('#dismiss').onclick=dismiss
+    this.modal.querySelector('button:not(#dismiss)')?.focus({preventScroll:true})
+  }
+  pause(){
+    if(this.game.online)return
+    this.dialog('pause','Skirmish','Game paused','<p>Talus Pass · '+timeText(this.game.snap.time)+'</p><div class="buttons">'+button('resume','play','Resume','cyan')+button('settings','settings','Menu')+'</div>')
+    $('#resume').onclick=()=>this.hide()
+    $('#settings').onclick=()=>this.menu()
+    $('#pause').innerHTML=icon('play')
+  }
+  menu(){
+    const live=this.game.online
+    this.dialog('settings','Ironwake','Game menu',
+      '<p>'+(live?'Online match in progress. The battle continues while this menu is open.':'Skirmish paused · Talus Pass')+'</p><div class="stack">'+
+      button('resume','play','Resume','cyan')+button('controls','keyboard','Controls')+
+      (live?button('surrender','exit','Surrender'):button('multi','users','Multiplayer')+button('restart','restart','Restart skirmish'))+'</div>')
+    $('#resume').onclick=()=>this.hide()
+    $('#controls').onclick=()=>this.help(()=>this.menu())
+    if(live)$('#surrender').onclick=()=>this.confirm(true)
+    else{
+      $('#multi').onclick=()=>this.multiplayer()
+      $('#restart').onclick=()=>this.game.started?this.confirm(false):this.game.solo()
+    }
+  }
+  confirm(live){
+    this.dialog('siren','Confirm',live?'Surrender match?':'Restart skirmish?',
+      '<p>'+(live?'Your opponent will win.':'This will end your current battle and reset both bases.')+'</p><div class="buttons">'+
+      button('confirm',live?'exit':'restart',live?'Surrender':'Restart','standard danger')+button('back','close','Cancel')+'</div>',()=>this.menu())
+    $('#back').onclick=()=>this.menu()
+    $('#confirm').onclick=()=>{
+      if(live){this.hide();this.net.command({type:'surrender'})}
+      else this.game.solo()
+    }
+  }
+  help(back=()=>this.hide()){
+    this.dialog('keyboard','Field manual','Controls',
+      '<p>Protect your Commander and destroy the enemy Commander. The diamond marks their starting base on the map.</p>'+
+      '<div class="shortcuts">'+[
+        ['Select / select group','Click / drag'],
+        ['Move, attack, repair or reclaim','Right-click'],
+        ['Add a unit or queue an order','Shift + click'],
+        ['Pan the camera','Arrows / middle drag'],
+        ['Zoom / expand map','Scroll / Tab'],
+        ['Find Commander / select army','F / B'],
+        ['Save / recall a group','Ctrl + 1–9 / 1–9'],
+        ['Cancel / pause solo','Esc / Space']
+      ].map(([label,value])=>'<div><span>'+label+'</span><b>'+value+'</b></div>').join('')+'</div>'+
+      '<p>Select a builder to place structures. Extractors need a metal deposit. Select a factory to queue troops and right-click to set its rally point. Empty reserves slow construction.</p>'+
+      '<p>On touchscreens, tap a unit then a destination, drag to pan, and pinch to zoom.</p>'+button('back','arrow','Back','cyan'),back)
+    $('#back').onclick=back
+  }
+  multiplayer(code=''){
+    const ended=this.game.snap.winner!==null
+    const back=()=>ended?this.result():this.hide()
+    this.dialog('globe','Online · 1v1','Multiplayer',
+      '<p>Play on Talus Pass. The match starts when both Commanders connect.'+(this.game.started&&!ended?' Joining a match will replace your skirmish.':'')+'</p>'+
+      '<div class="stack">'+button('quick','radio','Quick match','cyan')+button('host','plus','Create private room')+'</div>'+
+      '<div class="separator">or join a room</div>'+
+      '<form id="join"><input id="invite" maxlength="6" placeholder="Room code" aria-label="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false">'+
+      button('enter','arrow','Join','cyan')+'</form>',back)
+    $('#host').onclick=()=>this.net.host()
+    $('#quick').onclick=()=>this.net.quick()
+    if(code)$('#invite').value=code
+    $('#join').onsubmit=e=>{
+      e.preventDefault()
+      const code=$('#invite').value.trim().toUpperCase()
+      if(!/^[A-Z2-9]{6}$/.test(code))return this.game.error('Enter a six-character room code')
+      this.net.join(code)
+    }
+  }
+  connection(status){
+    const {state,code,team}=status
+    this.status=status
+    const cancel=()=>this.net.close()
+    switch(state){
+      case 'connecting':
+      case 'searching':
+      case 'waiting': {
+        const host=state==='waiting'
+        const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+        this.dialog('radio','Online · 1v1',host?'Room ready':state==='searching'?'Finding opponent':'Connecting',
+          (host?'<p>Share this code with a player on the same server.</p><div id="code">'+code+'</div><div class="buttons">'+
+          button('copy','copy','Copy code','cyan')+(local?'':button('share','globe','Copy link'))+'</div>':'')+
+          '<p class="waiting">'+icon('radio')+(host?'Waiting for opponent':state==='searching'?'Searching for a player on this server':'Contacting match server')+'</p>'+
+          button('cancel','close','Cancel'),cancel)
+        $('#cancel').onclick=cancel
+        if(host){
+          const copy=async text=>{
+            try{await navigator.clipboard.writeText(text);toast('Copied to clipboard')}
+            catch{
+              const sel=window.getSelection()
+              sel.selectAllChildren($('#code'));toast('Select and copy the room code')
+            }
+          }
+          $('#copy').onclick=()=>copy(code)
+          if(!local)$('#share').onclick=()=>copy(location.origin+'/?room='+code)
+        }
+        break
+      }
+      case 'playing':
+        this.hide()
+        if(!this.game.online){
+          this.game.reset(team,true)
+          this.game.sound.play('connect')
+          toast(team?'Red team · Match started':'Blue team · Match started')
+        }else toast('Connection restored')
+        break
+      case 'disconnected':
+      case 'reconnecting':
+        if(state==='disconnected'&&!this.game.online)this.game.reset(team,true)
+        this.dialog('radio','Network',state==='disconnected'?'Opponent disconnected':'Reconnecting',
+          '<p>Waiting up to '+(status.seconds||30)+' seconds to restore the connection. The match is paused.</p>'+
+          button('leave','exit',this.game.online?'Surrender':'Cancel'),null)
+        $('#leave').onclick=cancel
+        break
+      case 'closed':
+        if(this.intentional)return
+        if(this.game.online)this.game.solo()
+        this.multiplayer()
+        break
+    }
+  }
+  receive(snap){
+    if(this.game.online)this.game.accept(snap)
+  }
+  leave(){
+    this.intentional=true;this.net.close();this.intentional=false
+  }
+  result(){
+    const {snap,team,online}=this.game
+    if(online)this.leave()
+    this.game.online=false
+    const outcome=snap.winner===-1?'Draw':snap.winner===team?'Victory':'Defeat'
+    this.dialog(outcome==='Victory'?'trophy':'shield','Match complete',outcome,
+      '<p>Talus Pass · '+timeText(snap.time)+' · '+snap.resources.count+' units and structures remaining</p><div class="buttons">'+
+      button('again','restart','New skirmish','cyan')+button('multi','users','Multiplayer')+'</div>',null)
+    $('#again').onclick=()=>this.game.solo()
+    $('#multi').onclick=()=>this.multiplayer()
+  }
+}

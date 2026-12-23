@@ -1,0 +1,87 @@
+# Ironwake
+
+A browser-based 3D real-time strategy game. Win by destroying the enemy Commander on Talus Pass. Both teams have the same roster, starting resources and mirrored positions. The map, models, balance and sound effects were made for this game.
+
+![Ironwake starting base on Talus Pass](docs/battlefield.png)
+
+## Start a game
+
+Use Node.js 22.12+ or 24 and a browser with WebGL 2 enabled.
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+Open [the local game](http://localhost:5173). For development, `npm run dev` runs the game server and Vite together. Stop one before starting the other on the same port. Both honor `HOST` and `PORT`, or `--host` and `--port` after `--`.
+
+## Play with a friend
+
+Open **Multiplayer → Create private room**. Both players must use the same server. Have the other player open its URL, enter the six-character room code and choose **Join**. Away from localhost you can also copy an invite link. **Quick match** pairs the next two players waiting on that server. The battle starts immediately when both seats are filled.
+
+- To try both seats on one machine, use two browser windows.
+- For LAN play, start the production server and use its LAN address on port 5173 from both devices.
+- For internet play, run one instance of the production server on a host reachable by both players. A private code alone cannot connect to another machine's localhost. Forward HTTP and WebSocket upgrades on `/ws` to the same process. Terminate TLS at the hosting service or reverse proxy for HTTPS and WSS. The health check is `GET /healthz`. Serving only the static files in `dist/` leaves multiplayer unavailable.
+- The included Dockerfile builds the browser client and runs Node as an unprivileged user. The container listens on port 5173 by default.
+
+```sh
+docker build -t ironwake .
+docker run --rm -p 5173:5173 ironwake
+```
+
+The authoritative simulation advances at 20 ticks per second and sends each player a filtered view at 10 updates per second. Both sides pause during a connection interruption. Reconnection is automatic within 30 seconds, including after refreshing the same tab if session storage is enabled. Surrender or a disconnect timeout awards victory to the opponent. Rooms and games are held in memory, so restarting the server ends matches.
+
+## Deploy with a Render Blueprint
+
+The [Blueprint](render.yaml) runs one Node 24 web service in Frankfurt. The game and WebSocket server share the port Render provides. All assets are built from the lockfile. No database, API keys or separate static site are required.
+
+For the first deployment, open [Render](https://dashboard.render.com/) and choose **New → Blueprint**. Connect the private `josh-renton/ironwake` repository, select `main`, and use the root `render.yaml`. Review the single free web service before deploying. Render needs read access to this repository.
+
+Use the HTTPS service URL to play and share invite links. To test a deployment from a checkout with dependencies installed, pass the service URL to the included check.
+
+```sh
+node scripts/check-deployment.mjs https://YOUR-SERVICE.onrender.com
+```
+
+The check loads the browser assets, joins two temporary players to a fresh private room, verifies that their clocks advance and checks that they agree on the result. It leaves existing matches alone.
+
+[Free services](https://render.com/docs/free) sleep after 15 minutes of inactivity, so the first visit can take about a minute. Pushes to the linked branch that change game code trigger a deploy. Deploys and restarts end live matches. Keep the service at one instance until match state is shared across servers.
+
+## Command your forces
+
+The solo skirmish waits for your first order. Select the Commander and build an extractor on the nearby silver deposit. Select the factory to queue Bastion tanks, then add Longbow artillery and a spotter. Use a turret to defend the river approach while the army assembles.
+
+| Action | Control |
+| --- | --- |
+| Select a unit or group | Click or drag a box. Double-click for visible units of the same type |
+| Add or remove units from a selection | Shift + click |
+| Move, attack a visible enemy, repair an ally or reclaim a wreck | Right-click |
+| Attack while advancing | A, then click terrain or the minimap |
+| Build a structure or train a unit | Select a builder or factory and use Q, W, E, R or T |
+| Queue another order | Hold Shift while issuing it |
+| Set a rally point | Select the factory and right-click |
+| Remove a unit from the production queue | Click its queued portrait |
+| Move, patrol, stop, repair, reclaim | M, P, S, D, C |
+| Find Commander / select mobile combat units | F / B |
+| Save and recall groups | Ctrl or Command + 1–9, then 1–9 |
+| Pan and zoom | Arrow keys, middle drag or minimap. Scroll or use + and − |
+| Expand minimap / show help | Tab / H |
+| Cancel targeting or open menu / pause solo | Esc / Space |
+
+On touchscreens, tap an ally and then tap terrain or an enemy. Drag to pan, pinch to zoom, and use the order buttons for specific actions.
+
+Metal and energy flow continuously. The top bar shows reserves, storage caps and net rates. Empty reserves slow work proportionally. Builders can resume or assist construction with Repair. The population cap includes structures. Radar shows distant contacts on the minimap. Cliffs block direct ground fire. Gunships can cross water, and artillery fires over cliffs with a spotter. The diamond on the map marks the other team's starting position.
+
+## Verify changes
+
+```sh
+npm test
+npm run test:browser
+```
+
+The first suite covers simulation and loopback WebSocket behavior. The second builds the production client and uses two isolated Chrome sessions to play, host a room, join it, issue orders, surrender and rematch. It uses installed Chrome by default. Set `CHROME_PATH` for a different Chromium executable and `PREVIEW_DIR` to save screenshots. The Docker recipe is separate from these tests.
+
+## Design references
+
+The [gameplay overview](https://en.wikipedia.org/wiki/Total_Annihilation#Gameplay) and [Core Prime mechanics guide](https://guide.coreprime.net/en/ta/mechanics/) informed the choice of RTS concepts, including continuous resource flow, salvage and sensor coverage. Ironwake has its own rules and assets.

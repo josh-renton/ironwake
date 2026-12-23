@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="theme-color" content="#0d151d">
+  <link rel="icon" href="/insignia.svg">
+  <title>Ironwake — Real-time strategy</title>
+</head>
+<body>
+  <main aria-label="Ironwake battlefield">
+    <canvas id="world" aria-label="Battlefield"></canvas>
+    <canvas id="overlay"></canvas>
+    <div id="vignette"></div>
+  </main>
+  <header>
+    <div class="logo"><img src="/insignia.svg" alt=""><span>IRON<span>WAKE</span></span></div>
+    <div id="economy"></div>
+    <div class="gamebar">
+      <div class="timer"><i data-icon="timer"></i><span id="time">00:00</span></div>
+      <button id="online" class="cyan"><i data-icon="users"></i><span>Multiplayer</span></button>
+      <button id="pause" class="square" aria-label="Pause" data-tip="Pause game · Space"><i data-icon="pause"></i></button>
+      <button id="menu" class="square" aria-label="Game menu" data-tip="Game menu · Esc"><i data-icon="settings"></i></button>
+    </div>
+  </header>
+  <section id="mission">
+    <i data-icon="crosshair"></i><div><b id="match">Skirmish</b><span>Destroy the enemy Commander</span></div>
+  </section>
+  <div id="utility">
+    <button class="square" data-tip="Controls · H" aria-label="Controls" id="help"><i data-icon="help"></i></button>
+    <button class="square" data-tip="Mute sound" aria-label="Mute sound" id="sound"><i data-icon="volume"></i></button>
+  </div>
+  <div id="zoom">
+    <button class="square" data-tip="Zoom in" aria-label="Zoom in" id="in"><i data-icon="plus"></i></button>
+    <button class="square" data-tip="Zoom out" aria-label="Zoom out" id="out"><i data-icon="minus"></i></button>
+    <button class="square" data-tip="Find Commander · F" aria-label="Find Commander" id="locate"><i data-icon="locate"></i></button>
+  </div>
+  <footer>
+    <section class="panel minimap">
+      <div class="caption"><i data-icon="mountain"></i> Talus Pass <span class="line"></span>
+        <button id="expand" aria-label="Expand minimap" data-tip="Expand map · Tab"><i data-icon="expand"></i></button>
+      </div>
+      <div id="chart"><canvas id="map" width="440" height="320" aria-label="Tactical map"></canvas></div>
+    </section>
+    <section class="panel" id="selected"></section>
+    <section class="panel" id="production"></section>
+    <section class="panel" id="commands"></section>
+  </footer>
+  <aside id="queue" hidden></aside>
+  <div id="prompt" hidden></div>
+  <div id="warning" hidden></div>
+  <div id="tooltip" hidden></div>
+  <div id="modal" hidden></div>
+  <div id="toast" role="status" hidden></div>
+  <div id="loading"><img src="/insignia.svg" alt="">IRONWAKE<small>Preparing battlefield</small></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
