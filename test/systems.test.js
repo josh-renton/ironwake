@@ -158,16 +158,13 @@ test('a huge order on the largest map is spread out, fair and still arrives', ()
     }
     return list
   })
-  let searches = 0
-  const nearest = g.nav.nearest.bind(g.nav)
-  g.nav.nearest = (...args) => { searches++; return nearest(...args) }
   // Meet at opposite ends of the island so the armies never fight.
   const goals = [{ x: 500, z: 250 }, { x: 688, z: 614 }]
   armies.forEach((list, team) => g.command(team, { type: 'move', ids: list.map(u => u.id), ...goals[team] }))
   for (let i = 0; i < 40; i++) {
-    searches = 0
     g.step(0.05)
-    assert.ok(searches <= 2, searches + ' searches in one step')
+    // Each side starts a step with the same allowance and can't overdraw it.
+    assert.ok(g.nav.budget.every(left => left >= 0 && left <= 1500), 'search budget ' + g.nav.budget)
   }
   for (const list of armies) assert.ok(list.every(u => u.route), 'units still waiting after two seconds')
   frames(g, 100)
@@ -207,4 +204,31 @@ test('the unit limit applies to production', () => {
   for (let i = 0; i < 3; i++) g.command(0, { type: 'produce', ids: [factory.id], kind: 'scout' })
   frames(g, 60)
   assert.equal(g.units.filter(u => u.team === 0).length, 12)
+})
+
+test('long route searches are spread over several steps', () => {
+  const g = new Game({ mapId: 'crown' })
+  const { spawns } = g.map
+  const tank = g.units.find(u => u.kind === 'tank' && u.team === 0)
+  const budgets = []
+  const explore = g.nav.explore.bind(g.nav)
+  g.nav.explore = (job, search, team) => {
+    const before = g.nav.budget[team], done = explore(job, search, team)
+    budgets.push(before - g.nav.budget[team])
+    return done
+  }
+  g.command(0, { type: 'move', ids: [tank.id], x: spawns[1].x - 40, z: spawns[1].z + 20 })
+  let steps = 0
+  while (!tank.route && steps < 60) { g.step(0.05); steps++ }
+  assert.ok(steps > 1 && steps < 40, steps + ' steps to find a route')
+  assert.ok(Math.max(...budgets) <= 1500, 'one step searched too far')
+
+  // A unit lost in the middle of a search must not block the others.
+  const [first, second] = g.units.filter(u => u.kind === 'tank' && u.team === 0)
+  g.command(0, { type: 'move', ids: [first.id], x: spawns[1].x, z: spawns[1].z + 60 })
+  g.step(0.05)
+  first.hp = 0
+  g.command(0, { type: 'move', ids: [second.id], x: spawns[1].x - 60, z: spawns[1].z })
+  frames(g, 2)
+  assert.ok(second.route, 'the search was never handed on')
 })

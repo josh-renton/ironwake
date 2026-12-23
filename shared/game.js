@@ -43,9 +43,13 @@ function gridFor(map) {
 }
 
 // Open cells of the route search, cheapest first.
-const heap = {
-  size: 0, items: [], ranks: [],
-  clear() { this.size = 0 },
+class Heap {
+  size = 0
+  items = []
+  ranks = []
+
+  clear() { this.size = 0 }
+
   push(item, rank) {
     const { items, ranks } = this
     let i = this.size++
@@ -58,7 +62,8 @@ const heap = {
     }
     items[i] = item
     ranks[i] = rank
-  },
+  }
+
   pop() {
     const { items, ranks } = this
     const top = items[0], item = items[--this.size], rank = ranks[this.size]
@@ -75,7 +80,7 @@ const heap = {
     items[i] = item
     ranks[i] = rank
     return top
-  },
+  }
 }
 
 // Compute every grid ahead of time, so opening a room never stalls the others.
@@ -84,6 +89,11 @@ export function prepareMaps() {
 }
 
 const BLOCK = 16
+// Cells each side may search per simulation step. Longer searches carry on in
+// the next step, so a march across a huge map never stalls the match.
+const SEARCH = 1500
+// Lean towards the goal. Routes come out a little longer, but far quicker.
+const HASTE = 1.25
 
 class Navigation {
   constructor(map) {
@@ -91,10 +101,13 @@ class Navigation {
     this.field = gridFor(map)
     this.obstacles = []
     this.version = 0
-    this.prev = new Int32Array(this.field.CELLS)
-    this.cost = new Float32Array(this.field.CELLS)
-    this.seen = new Int32Array(this.field.CELLS)
-    this.stamp = 0
+    // Each side has its own search, so neither can hold up the other.
+    const { CELLS } = this.field
+    this.searches = [0, 1].map(() => ({
+      prev: new Int32Array(CELLS), cost: new Float32Array(CELLS), seen: new Int32Array(CELLS),
+      stamp: 0, heap: new Heap(), job: null,
+    }))
+    this.tick = 0
     this.recent = []
     this.blocks = new Map()
     this.budget = [Infinity, Infinity]
@@ -180,12 +193,23 @@ class Navigation {
     if (air || this.line(u, goal, radius, undefined, hover)) return [goal]
     const shared = this.follow(u, goal, radius, hover)
     if (shared) return shared
-    // Leave the rest of a large order for the next few simulation steps.
-    if (this.budget[u.team] <= 0) return null
-    this.budget[u.team]--
-    const { prev } = this
-    const grid = this.grids[+hover], diagonals = this.diagonals[+hover]
-    const { COLS, CELLS, cells } = this.field
+    // One search at a time. The rest of a large order waits its turn, unless
+    // the unit being served has died or no longer needs its route.
+    const search = this.searches[u.team ?? 0]
+    let { job } = search
+    if (job && (job.version !== this.version || this.tick - job.tick > 1 ||
+        job.unit === u && distance(job.goal, goal) > 8)) job = search.job = null
+    if (job ? job.unit !== u : this.budget[u.team ?? 0] <= 0) return null
+    job ??= search.job = this.begin(u, goal, search)
+    job.tick = this.tick
+    if (!this.explore(job, search, u.team ?? 0)) return null
+    search.job = null
+    return this.trace(u, goal, job, search)
+  }
+
+  begin(u, goal, search) {
+    const { radius, hover } = DEFS[u.kind]
+    const grid = this.grids[+hover], { COLS, cells } = this.field
     const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE)
     let start = origin
     // A small vehicle may hug a cliff more closely than the common grid.
@@ -206,29 +230,38 @@ class Navigation {
     }
     // Aim for open ground beside a cliff or building instead of its center.
     const aim = this.nearest(goal, grid)
-    let end = start, best = Infinity
-    const { cost, seen } = this
-    const stamp = ++this.stamp
-    const gap = i => {
-      const dx = Math.abs(cells[i].x - aim.x) / TILE, dz = Math.abs(cells[i].z - aim.z) / TILE
-      return Math.max(dx, dz) + 0.414 * Math.min(dx, dz)
-    }
+    const { prev, cost, seen, heap } = search
+    const stamp = ++search.stamp
     heap.clear()
     prev[start] = start
     cost[start] = 0
     seen[start] = stamp
-    heap.push(start, gap(start))
+    heap.push(start, 0)
+    return { unit: u, from: position(u), goal: position(goal), version: this.version, hover, origin, start, aim, stamp, end: start, best: Infinity }
+  }
+
+  // Returns true once the route is settled, or false when the budget runs out.
+  explore(job, { prev, cost, seen, heap }, team) {
+    const { hover, aim, stamp } = job
+    const grid = this.grids[+hover], diagonals = this.diagonals[+hover]
+    const { COLS, CELLS, cells } = this.field
+    const gap = i => {
+      const dx = Math.abs(cells[i].x - aim.x) / TILE, dz = Math.abs(cells[i].z - aim.z) / TILE
+      return Math.max(dx, dz) + 0.414 * Math.min(dx, dz)
+    }
     // Track the closest reachable cell so an order across an impassable
     // barrier still moves the group to its edge. Diagonals can't cut corners.
     while (heap.size) {
+      if (this.budget[team] <= 0) return false
       const i = heap.pop()
       if (seen[i] === -stamp) continue
+      this.budget[team]--
       seen[i] = -stamp
       const left = gap(i)
-      if (left < best) {
-        best = left
-        end = i
-        if (left < 0.75) break
+      if (left < job.best) {
+        job.best = left
+        job.end = i
+        if (left < 0.75) return true
       }
       for (let dz = -COLS; dz <= COLS; dz += COLS) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -244,13 +277,21 @@ class Navigation {
           seen[j] = stamp
           cost[j] = total
           prev[j] = i
-          heap.push(j, total + gap(j))
+          heap.push(j, total + HASTE * gap(j))
         }
       }
     }
+    return true
+  }
+
+  // Turn the searched cells into a few straight legs.
+  trace(u, goal, { from: began, hover, origin, start, end }, { prev }) {
+    const { radius } = DEFS[u.kind], { cells } = this.field
     const path = []
     for (let i = end; i !== start; i = prev[i]) path.push(cells[i])
     if (start !== origin) path.push(cells[start])
+    // The unit may have rolled on while its route was being worked out.
+    if (distance(u, began) > 0.5) path.push(began)
     path.reverse()
     if (this.line(cells[end], goal, radius, undefined, hover)) path.push(goal)
     // Probe longer and longer shortcuts, then refine the last clear point.
@@ -1050,7 +1091,8 @@ export class Game {
     this.events = this.events.filter(e => this.time - e.at <= 0.4)
     this.wrecks = this.wrecks.filter(w => this.time - w.at < 240)
     if (this.bot) this.computer()
-    this.nav.budget = [1, 1]
+    this.nav.budget = [SEARCH, SEARCH]
+    this.nav.tick++
     const tasks = [[], []]
     for (const u of this.units) {
       if (u.progress < 1 || u.hp <= 0) continue
