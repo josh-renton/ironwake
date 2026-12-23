@@ -84,14 +84,28 @@ class Heap {
 }
 
 // Compute every grid ahead of time, so opening a room never stalls the others.
+// Then rehearse a long march, because code runs slowly the first few times and
+// a small server would otherwise freeze on the first big order of the day.
+let prepared = false
 export function prepareMaps() {
+  if (prepared) return
+  prepared = true
   for (const map of Object.values(MAPS)) gridFor(map)
+  const game = new Game({ mapId: 'crown', factions: ['combine', 'array'] })
+  const { spawns } = game.map
+  for (const [dx, dz] of [[0, 0], [-60, 40], [40, 60]]) {
+    for (const team of [0, 1]) {
+      const ids = game.units.filter(u => u.team === team).map(u => u.id), to = spawns[1 - team]
+      game.command(team, { type: 'attackMove', ids, x: to.x + dx * (team ? 1 : -1), z: to.z + dz * (team ? 1 : -1) })
+    }
+    for (let i = 0; i < 40; i++) game.step(0.05)
+  }
 }
 
 const BLOCK = 16
 // Cells each side may search per simulation step. Longer searches carry on in
 // the next step, so a march across a huge map never stalls the match.
-const SEARCH = 1500
+const SEARCH = 750
 // Lean towards the goal. Routes come out a little longer, but far quicker.
 const HASTE = 1.25
 
@@ -103,10 +117,14 @@ class Navigation {
     this.version = 0
     // Each side has its own search, so neither can hold up the other.
     const { CELLS } = this.field
-    this.searches = [0, 1].map(() => ({
+    const search = () => ({
       prev: new Int32Array(CELLS), cost: new Float32Array(CELLS), seen: new Int32Array(CELLS),
       stamp: 0, heap: new Heap(), job: null,
-    }))
+    })
+    this.searches = [search(), search()]
+    // The latest destinations of each side, searched backwards so that any
+    // number of units can read their own way there from the same result.
+    this.trees = [[search(), search()], [search(), search()]]
     this.tick = 0
     this.recent = []
     this.blocks = new Map()
@@ -147,7 +165,8 @@ class Navigation {
   }
 
   line(a, b, radius, margin = 0.16, hover = false) {
-    const steps = Math.ceil(distance(a, b) * 2.5)
+    // With a margin to spare, wider steps can't miss anything solid.
+    const steps = Math.ceil(distance(a, b) * (margin ? 1.25 : 2.5))
     for (let i = 1; i <= steps; i++) {
       const q = i / steps
       if (!this.clear({ x: a.x + (b.x - a.x) * q, z: a.z + (b.z - a.z) * q }, radius + margin, hover)) return false
@@ -178,12 +197,16 @@ class Navigation {
   }
 
   // Units ordered together can follow one route, joining and leaving it freely.
+  // They may join at a later turn, or beside the spot where the leader stood.
   follow(u, goal, radius, hover) {
     for (const r of this.recent) {
-      if (r.hover !== hover || r.radius < radius || distance(r.from, u) > 26 || distance(r.goal, goal) > 26) continue
-      if (this.line(u, r.points[0], radius, undefined, hover) && this.line(r.points.at(-2), goal, radius, undefined, hover)) {
-        return [...r.points.slice(0, -1), goal]
+      if (r.hover !== hover || r.radius < radius || distance(r.from, u) > 60 || distance(r.goal, goal) > 60) continue
+      if (!this.line(r.points.at(-2), goal, radius, undefined, hover)) continue
+      const last = r.points.length - 1
+      for (let i = Math.min(2, last - 1); i >= 0; i--) {
+        if (this.line(u, r.points[i], radius, undefined, hover)) return [...r.points.slice(i, last), goal]
       }
+      if (this.line(u, r.from, radius, undefined, hover)) return [r.from, ...r.points.slice(0, last), goal]
     }
     return null
   }
@@ -191,23 +214,92 @@ class Navigation {
   path(u, goal) {
     const { radius, air, hover } = DEFS[u.kind]
     if (air || this.line(u, goal, radius, undefined, hover)) return [goal]
+    const team = u.team ?? 0
+    const tree = this.tree(u, goal, team)
+    if (!tree) return null
+    const { job: plan } = tree
+    plan.target = this.entry(u)
+    plan.tick = this.tick
+    if (tree.seen[plan.target] !== -plan.stamp && !this.explore(plan, tree, team)) return null
+    if (tree.seen[plan.target] === -plan.stamp) return this.budget[team] > 0 ? this.descend(u, goal, tree, team) : null
+    // Nothing leads there, so get as close as possible instead.
     const shared = this.follow(u, goal, radius, hover)
     if (shared) return shared
     // One search at a time. The rest of a large order waits its turn, unless
     // the unit being served has died or no longer needs its route.
-    const search = this.searches[u.team ?? 0]
+    const search = this.searches[team]
     let { job } = search
     if (job && (job.version !== this.version || this.tick - job.tick > 1 ||
         job.unit === u && distance(job.goal, goal) > 8)) job = search.job = null
-    if (job ? job.unit !== u : this.budget[u.team ?? 0] <= 0) return null
+    if (job ? job.unit !== u : this.budget[team] <= 0) return null
     job ??= search.job = this.begin(u, goal, search)
     job.tick = this.tick
-    if (!this.explore(job, search, u.team ?? 0)) return null
+    if (!this.explore(job, search, team)) return null
     search.job = null
     return this.trace(u, goal, job, search)
   }
 
-  begin(u, goal, search) {
+  // Find the search that serves this journey, or start one in a free place.
+  tree(u, goal, team) {
+    const { hover } = DEFS[u.kind], trees = this.trees[team]
+    const live = trees.filter(t => t.job?.version === this.version)
+    // Units on a long trip may share a destination near their own. The last
+    // stretch always leads to the exact spot.
+    const trip = distance(u, goal), reach = trip > 80 ? Math.min(100, trip / 2) : 0.5
+    const match = live.find(t => t.job.hover === hover && distance(t.job.goal, goal) <= reach &&
+      (t.job.settled || distance(t.job.from, u) < 120))
+    if (match) return match
+    if (this.budget[team] <= 0) return null
+    const free = trees.find(t => !live.includes(t)) ??
+      live.filter(t => t.job.settled || this.tick - t.job.tick > 1).sort((a, b) => a.job.tick - b.job.tick)[0]
+    if (!free) return null
+    const { cells } = this.field, grid = this.grids[+hover]
+    const root = cells.indexOf(this.nearest(goal, grid))
+    if (root >= 0) this.plant(free, root)
+    free.job = {
+      goal: position(goal), from: position(u), aim: cells[this.entry(u)], version: this.version, hover, root,
+      stamp: free.stamp, turns: new Map(), tree: true, best: Infinity,
+    }
+    return free
+  }
+
+  plant(search, start) {
+    const { prev, cost, seen, heap } = search
+    const stamp = ++search.stamp
+    heap.clear()
+    prev[start] = start
+    cost[start] = 0
+    seen[start] = stamp
+    heap.push(start, 0)
+    return stamp
+  }
+
+  // Follow a tree towards its root, joining the straightened route of an
+  // earlier unit at the first turn they have in common.
+  descend(u, goal, { prev, job }, team) {
+    const { radius, hover } = DEFS[u.kind], { cells } = this.field
+    const path = [], ids = []
+    let rest = null
+    for (let i = job.target; ; i = prev[i]) {
+      path.push(cells[i])
+      ids.push(i)
+      const known = job.turns.get(i)
+      if (known && known.radius >= radius) rest = known.points
+      if (rest || i === job.root) break
+    }
+    const picked = this.straighten(u, path, radius, hover)
+    const turns = [...picked.map(i => path[i]), ...(rest ?? [])]
+    picked.forEach((i, n) => job.turns.set(ids[i], { radius, points: turns.slice(n + 1) }))
+    this.budget[team] = Math.max(0, this.budget[team] - path.length)
+    // Leave the shared route as soon as this unit's own spot is in sight.
+    while (turns.length > 1 && this.line(turns.at(-2), goal, radius, undefined, hover)) turns.pop()
+    if (this.line(turns.at(-1), goal, radius, undefined, hover)) turns.push(goal)
+    else turns.partial = distance(job.goal, goal) > 0.5
+    return turns
+  }
+
+  // The cell where a unit joins the grid.
+  entry(u) {
     const { radius, hover } = DEFS[u.kind]
     const grid = this.grids[+hover], { COLS, cells } = this.field
     const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE)
@@ -228,15 +320,15 @@ class Navigation {
         }
       }
     }
+    return start
+  }
+
+  begin(u, goal, search) {
+    const { hover } = DEFS[u.kind], { COLS } = this.field
+    const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE), start = this.entry(u)
     // Aim for open ground beside a cliff or building instead of its center.
-    const aim = this.nearest(goal, grid)
-    const { prev, cost, seen, heap } = search
-    const stamp = ++search.stamp
-    heap.clear()
-    prev[start] = start
-    cost[start] = 0
-    seen[start] = stamp
-    heap.push(start, 0)
+    const aim = this.nearest(goal, this.grids[+hover])
+    const stamp = this.plant(search, start)
     return { unit: u, from: position(u), goal: position(goal), version: this.version, hover, origin, start, aim, stamp, end: start, best: Infinity }
   }
 
@@ -252,6 +344,10 @@ class Navigation {
     // Track the closest reachable cell so an order across an impassable
     // barrier still moves the group to its edge. Diagonals can't cut corners.
     while (heap.size) {
+      if (job.tree && seen[job.target] === -stamp) {
+        job.settled = true
+        return true
+      }
       if (this.budget[team] <= 0) return false
       const i = heap.pop()
       if (seen[i] === -stamp) continue
@@ -261,7 +357,7 @@ class Navigation {
       if (left < job.best) {
         job.best = left
         job.end = i
-        if (left < 0.75) return true
+        if (left < 0.75 && !job.tree) return true
       }
       for (let dz = -COLS; dz <= COLS; dz += COLS) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -281,19 +377,12 @@ class Navigation {
         }
       }
     }
+    job.settled = true
     return true
   }
 
-  // Turn the searched cells into a few straight legs.
-  trace(u, goal, { from: began, hover, origin, start, end }, { prev }) {
-    const { radius } = DEFS[u.kind], { cells } = this.field
-    const path = []
-    for (let i = end; i !== start; i = prev[i]) path.push(cells[i])
-    if (start !== origin) path.push(cells[start])
-    // The unit may have rolled on while its route was being worked out.
-    if (distance(u, began) > 0.5) path.push(began)
-    path.reverse()
-    if (this.line(cells[end], goal, radius, undefined, hover)) path.push(goal)
+  // Pick the cells where a path really has to turn.
+  straighten(u, path, radius, hover) {
     // Probe longer and longer shortcuts, then refine the last clear point.
     // This avoids tracing the same long segment once for every cell on it.
     const turns = []
@@ -313,9 +402,23 @@ class Navigation {
         else limit = mid
       }
       from = path[last]
-      turns.push(from)
+      turns.push(last)
       i = last + 1
     }
+    return turns
+  }
+
+  // Turn the searched cells into a few straight legs.
+  trace(u, goal, { from: began, hover, origin, start, end }, { prev }) {
+    const { radius } = DEFS[u.kind], { cells } = this.field
+    const path = []
+    for (let i = end; i !== start; i = prev[i]) path.push(cells[i])
+    if (start !== origin) path.push(cells[start])
+    // The unit may have rolled on while its route was being worked out.
+    if (distance(u, began) > 0.5) path.push(began)
+    path.reverse()
+    if (this.line(cells[end], goal, radius, undefined, hover)) path.push(goal)
+    const turns = this.straighten(u, path, radius, hover).map(i => path[i])
     if (turns.length > 1) {
       this.recent.unshift({ from: position(u), goal: position(goal), radius, hover, points: [...turns] })
       this.recent.length = Math.min(this.recent.length, 16)
@@ -583,18 +686,12 @@ export class Game {
     if (!actors.length) return 'Select a mobile unit'
     if (append && actors.some(u => u.orders.length >= MAX_QUEUE)) return 'Order queue full'
     const formation = ['move', 'attackMove', 'patrol'].includes(type)
-    const columns = Math.ceil(Math.sqrt(actors.length))
-    const { WIDTH, HEIGHT } = this.map
     if (formation) actors.sort((a, b) => a.z - b.z || a.x - b.x)
+    const places = formation ? this.places(actors, x, z) : null
     for (let i = 0; i < actors.length; i++) {
       const u = actors[i]
       const next = { ...action }
-      if (formation) {
-        const row = Math.floor(i / columns)
-        const width = Math.min(columns, actors.length - row * columns)
-        next.x = clamp(x + (i % columns - (width - 1) / 2) * 4, 0, WIDTH)
-        next.z = clamp(z + (row - (Math.ceil(actors.length / columns) - 1) / 2) * 4, 0, HEIGHT)
-      }
+      if (formation) Object.assign(next, places[i])
       if (!append) {
         u.orders = []
         u.route = null
@@ -603,6 +700,46 @@ export class Game {
       u.orders.push(next)
     }
     return null
+  }
+
+  // Lay out a formation around a point, one place for every unit. Places on
+  // cliffs or water move to the closest free ground on the same spacing.
+  places(actors, x, z) {
+    const { WIDTH, HEIGHT } = this.map, count = actors.length
+    const columns = Math.ceil(Math.sqrt(count)), rows = Math.ceil(count / columns)
+    const key = p => Math.round((p.x - x) / 4) * 1000 + Math.round((p.z - z) / 4)
+    const open = (u, p) => {
+      const { radius, air, hover } = DEFS[u.kind]
+      return air || !this.map.blocked(clamp(p.x, radius, WIDTH - radius), clamp(p.z, radius, HEIGHT - radius), radius + 0.2, hover)
+    }
+    const places = actors.map((_, i) => {
+      const row = Math.floor(i / columns), width = Math.min(columns, count - row * columns)
+      return {
+        x: clamp(x + (i % columns - (width - 1) / 2) * 4, 0, WIDTH),
+        z: clamp(z + (row - (rows - 1) / 2) * 4, 0, HEIGHT),
+      }
+    })
+    if (count === 1) return places
+    const taken = new Set(places.map(key))
+    const free = (u, place) => {
+      for (let ring = 1; ring < 24; ring++) {
+        let best = null, gap = Infinity
+        for (let dz = -ring; dz <= ring; dz++) {
+          for (let dx = -ring; dx <= ring; dx += Math.abs(dz) === ring ? 1 : 2 * ring) {
+            const p = { x: place.x + dx * 4, z: place.z + dz * 4 }, d = distance(p, place)
+            if (d >= gap || p.x < 0 || p.z < 0 || p.x > WIDTH || p.z > HEIGHT || taken.has(key(p)) || !open(u, p)) continue
+            gap = d
+            best = p
+          }
+        }
+        if (best) {
+          taken.add(key(best))
+          return best
+        }
+      }
+      return place
+    }
+    return places.map((place, i) => open(actors[i], place) ? place : free(actors[i], place))
   }
 
   go(u, dest, dt, reach = 0.35) {
@@ -624,8 +761,18 @@ export class Game {
         route.points.shift()
       } else break
     }
+    // A shared route ends nearby. Peel off early towards this unit's own spot
+    // instead of crowding around the place where everybody arrives.
+    if (route.points.partial && route.points.length < 2 && distance(u, dest) <= 80 &&
+        (!route.points.length || distance(u, route.points[0]) < 15)) {
+      u.route = null
+      return false
+    }
     const p = route.points[0]
-    if (!p) return true
+    if (!p) {
+      if (route.points.partial) u.route = null
+      return !route.points.partial
+    }
     const step = Math.min(distance(p, u), d.speed * dt)
     u.yaw = direction(u, p)
     const next = { x: u.x + Math.sin(u.yaw) * step, z: u.z + Math.cos(u.yaw) * step }

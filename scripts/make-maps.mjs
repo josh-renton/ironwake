@@ -70,12 +70,14 @@ for (const outline of OUTLINES) {
   const nav = new game.nav.constructor(map)
   nav.update([])
   const walker = { kind: 'colossus', team: 0, ...spawn }
+  // Forget earlier journeys, so that every route leads all the way.
+  const route = to => { nav.update([]); return nav.path(walker, to) }
   const point = p => [round(p.x), round(p.z)]
   const tracks = map.spans.concat(outline.causeway ? [{ z: H/2, left: riverX(H/2)-30, right: riverX(H/2)+30 }] : [])
-    .filter(s => s.left < W/2+20).map(s => [point(spawn), ...nav.path(walker, { x: s.left-4, z: s.z }).map(point), [round(s.right+8), round(s.z)]])
+    .filter(s => s.left < W/2+20).map(s => [point(spawn), ...route({ x: s.left-4, z: s.z }).map(point), [round(s.right+8), round(s.z)]])
 
   const reach = [...deposits, ...rich].filter(([x, z]) => {
-    const end = nav.path(walker, { x, z }).at(-1)
+    const end = route({ x, z }).at(-1)
     return Math.hypot(end.x-x, end.z-z) > 3
   })
   if (reach.length) throw new Error(outline.id + ' has deposits that cannot be reached: ' + JSON.stringify(reach))

@@ -125,7 +125,10 @@ for (const map of Object.values(MAPS)) {
     // the edge of every deposit from its own base.
     const unit = near(g, 'colossus', 8, 8)
     for (const goal of [...map.deposits, map.spawns[1]]) {
-      const end = g.nav.path(unit, goal).at(-1)
+      // Travel like a unit does, which plans the last stretch on arrival.
+      let route = g.nav.path(unit, goal)
+      for (let i = 0; route.partial && i < 6; i++) route = g.nav.path({ ...unit, ...route.at(-1) }, goal)
+      const end = route.at(-1)
       assert.ok(Math.hypot(end.x - goal.x, end.z - goal.z) < 12, 'unreachable ' + goal.x + ',' + goal.z)
     }
   })
@@ -160,13 +163,17 @@ test('a huge order on the largest map is spread out, fair and still arrives', ()
   })
   // Meet at opposite ends of the island so the armies never fight.
   const goals = [{ x: 500, z: 250 }, { x: 688, z: 614 }]
+  const origins = armies.map(list => list.map(u => ({ x: u.x, z: u.z })))
   armies.forEach((list, team) => g.command(team, { type: 'move', ids: list.map(u => u.id), ...goals[team] }))
   for (let i = 0; i < 40; i++) {
     g.step(0.05)
     // Each side starts a step with the same allowance and can't overdraw it.
-    assert.ok(g.nav.budget.every(left => left >= 0 && left <= 1500), 'search budget ' + g.nav.budget)
+    assert.ok(g.nav.budget.every(left => left >= 0 && left <= 750), 'search budget ' + g.nav.budget)
   }
-  for (const list of armies) assert.ok(list.every(u => u.route), 'units still waiting after two seconds')
+  armies.forEach((list, team) => {
+    const waiting = list.filter((u, i) => Math.hypot(u.x - origins[team][i].x, u.z - origins[team][i].z) < 1).length
+    assert.equal(waiting, 0, waiting + ' units still waiting after two seconds')
+  })
   frames(g, 100)
   armies.forEach((list, team) => {
     const there = list.filter(u => Math.hypot(u.x - goals[team].x, u.z - goals[team].z) < 40).length
@@ -220,8 +227,8 @@ test('long route searches are spread over several steps', () => {
   g.command(0, { type: 'move', ids: [tank.id], x: spawns[1].x - 40, z: spawns[1].z + 20 })
   let steps = 0
   while (!tank.route && steps < 60) { g.step(0.05); steps++ }
-  assert.ok(steps > 1 && steps < 40, steps + ' steps to find a route')
-  assert.ok(Math.max(...budgets) <= 1500, 'one step searched too far')
+  assert.ok(steps > 1 && steps < 60, steps + ' steps to find a route')
+  assert.ok(Math.max(...budgets) <= 750, 'one step searched too far')
 
   // A unit lost in the middle of a search must not block the others.
   const [first, second] = g.units.filter(u => u.kind === 'tank' && u.team === 0)
@@ -231,4 +238,41 @@ test('long route searches are spread over several steps', () => {
   g.command(0, { type: 'move', ids: [second.id], x: spawns[1].x - 60, z: spawns[1].z })
   frames(g, 2)
   assert.ok(second.route, 'the search was never handed on')
+})
+
+test('a large army shares one search and arrives at its own places', () => {
+  const g = new Game({ mapId: 'crown' })
+  const { spawns } = g.map
+  const list = []
+  for (let r = 10; list.length < 200; r += 4) for (let a = 0; a < 6.28 && list.length < 200; a += 4 / r) {
+    const p = { x: spawns[0].x + Math.sin(a) * r, z: spawns[0].z + Math.cos(a) * r }
+    if (g.nav.clear(p, 2)) list.push(g.add('scout', 0, p.x, p.z, 0))
+  }
+  g.command(0, { type: 'move', ids: list.map(u => u.id), x: 500, z: 250 })
+  const places = list.map(u => ({ ...u.orders[0] }))
+  frames(g, 2)
+  const waiting = list.filter(u => !u.route).length
+  assert.ok(waiting < 5, waiting + ' units still waiting')
+  // Late arrivals may nudge parked units, so check each one as it stops.
+  let settled = 0
+  const moving = new Map(list.map((u, i) => [u, places[i]]))
+  for (let i = 0; i < 20 * 98; i++) {
+    g.step(0.05)
+    for (const [u, place] of moving) {
+      if (u.orders.length) continue
+      moving.delete(u)
+      if (Math.hypot(u.x - place.x, u.z - place.z) < 1) settled++
+    }
+  }
+  assert.ok(settled > 190, settled + ' of 200 settled')
+})
+
+test('a group sent onto a cliff gets places on open ground around it', () => {
+  const g = new Game({ mapId: 'ember' })
+  const cliff = g.map.cliffs.find(p => p.x > 40 && p.x < 150 && p.z > 60 && p.z < 230)
+  const list = Array.from({ length: 16 }, (_, i) => near(g, 'tank', 8 + i % 4 * 5, 12 + Math.floor(i / 4) * 5))
+  assert.equal(g.command(0, { type: 'move', ids: list.map(u => u.id), x: cliff.x, z: cliff.z }), null)
+  const places = list.map(u => u.orders[0])
+  for (const p of places) assert.ok(!g.map.blocked(p.x, p.z, DEFS.tank.radius), 'place on a cliff')
+  assert.equal(new Set(places.map(p => p.x + ',' + p.z)).size, 16, 'two units share a place')
 })
