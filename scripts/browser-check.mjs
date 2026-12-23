@@ -16,6 +16,13 @@ async function player(viewport={width:1280,height:800}) {
   // Separate contexts keep each player's stored seat and battlefield apart.
   const page=await (await browser.newContext({viewport})).newPage()
   page.setDefaultTimeout(patience)
+  // Drawing less often leaves software-rendered pages time for input and
+  // network messages. Below 300 ms the simulation still keeps real time.
+  const delay=Number(process.env.FRAME_DELAY)
+  if(delay)await page.addInitScript(ms=>{
+    window.requestAnimationFrame=draw=>setTimeout(()=>draw(performance.now()),ms)
+    window.cancelAnimationFrame=clearTimeout
+  },delay)
   page.on('pageerror',e=>{console.error(e);errors.push(e)})
   await page.goto(url)
   await page.locator('#loading').waitFor({state:'hidden'})
