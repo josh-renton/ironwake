@@ -141,7 +141,8 @@ async function online() {
   for(const page of [a,b])assert.equal(await page.innerText('#battlefield span').then(t=>t.toLowerCase()),'frostfall')
   await b.locator('#mission span',{hasText:'Vesper'}).waitFor()
   await a.locator('#mission span',{hasText:'Halden'}).waitFor()
-  await a.mouse.click(712,353,{button:'right'})
+  // March across the map, so the order is still active when a slow machine draws it.
+  await a.locator('#map').click({button:'right',position:{x:40,y:25}})
   await a.locator('#selection-focus em',{hasText:'Move'}).waitFor()
   await b.keyboard.press('r')
   await b.mouse.click(720,355)
