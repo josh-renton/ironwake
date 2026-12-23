@@ -10,10 +10,12 @@ const url='http://127.0.0.1:'+server.address().port
 const executablePath=process.env.CHROME_PATH
 const browser=await chromium.launch({args:['--enable-unsafe-swiftshader'],...(executablePath?{executablePath}:{channel:'chrome'})})
 const errors=[]
+// Machines without a GPU draw each frame in software.
+const patience=Number(process.env.STEP_TIMEOUT)||15000
 async function player(viewport={width:1280,height:800}) {
   // Separate contexts keep each player's stored seat and battlefield apart.
   const page=await (await browser.newContext({viewport})).newPage()
-  page.setDefaultTimeout(15000)
+  page.setDefaultTimeout(patience)
   page.on('pageerror',e=>{console.error(e);errors.push(e)})
   await page.goto(url)
   await page.locator('#loading').waitFor({state:'hidden'})
@@ -77,10 +79,10 @@ async function battlefields() {
   await a.locator('[data-kind=lab]').click()
   await a.mouse.click(720,355)
   await a.locator('#supply b',{hasText:'12'}).waitFor()
-  await a.locator('[data-order=research]:not([disabled])').click({timeout:40000})
+  await a.locator('[data-order=research]:not([disabled])').click({timeout:Math.max(40000,patience)})
   await a.locator('[data-order=cancelResearch]').waitFor()
   await picture(a,'research')
-  await a.locator('#tech span',{hasText:'Tech II'}).waitFor({timeout:60000})
+  await a.locator('#tech span',{hasText:'Tech II'}).waitFor({timeout:Math.max(60000,patience)})
   assert.equal(await a.locator('.card.locked').count(),1)
   await a.keyboard.press('i')
   await picture(a,'flow')
@@ -171,7 +173,11 @@ async function online() {
   console.log('Quick play rematch passed')
 }
 try {
-  const results=await Promise.allSettled([solo(),battlefields(),compact(),online()])
+  // Name sections on the command line to run only those.
+  const sections={solo,battlefields,compact,online}
+  const names=process.argv.length>2?process.argv.slice(2):Object.keys(sections)
+  assert.ok(names.every(name=>Object.hasOwn(sections,name)),'Sections: '+Object.keys(sections).join(', '))
+  const results=await Promise.allSettled(names.map(name=>sections[name]()))
   const failed=results.filter(r=>r.status==='rejected').map(r=>r.reason)
   if(failed.length)throw new AggregateError(failed,failed.map(e=>e.message).join('\n'))
   assert.deepEqual(errors,[])

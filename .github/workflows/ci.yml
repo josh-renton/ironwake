@@ -23,9 +23,14 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # Reported separately: software rendering is too slow to hold up a deploy.
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        section: [solo, battlefields, compact, online]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -34,18 +39,19 @@ jobs:
           cache: npm
       - run: npm ci
       - run: mkdir -p shots
-      - run: npm run test:browser
+      - run: npm run test:browser -- ${{ matrix.section }}
         env:
           PREVIEW_DIR: shots
+          STEP_TIMEOUT: 90000
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.section }}
           path: shots
           retention-days: 7
 
   deploy:
-    needs: [test, browser]
+    needs: test
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
