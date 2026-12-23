@@ -7,6 +7,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { Game, prepareMaps } from './shared/game.js'
 import { MAPS } from './shared/map.js'
 import { isFaction } from './shared/defs.js'
+import { Encoder } from './shared/wire.js'
 
 const dist = fileURLToPath(new URL('./dist', import.meta.url))
 const mime = {
@@ -41,6 +42,9 @@ function reject(ws, message) {
   ws.close(1008)
 }
 
+// Units per side online. A small host sets the pace here, not the browser.
+const UNIT_LIMIT = 300
+
 // A seat belongs to its server-generated resume token, never to a client-supplied team.
 export async function createGameServer({dev = false, disconnectMs = 30000, waitingMs = 900000} = {}) {
   prepareMaps()
@@ -54,7 +58,7 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
     return serveDist(req, res)
   })
   const wss = new WebSocketServer({
-    noServer: true, maxPayload: 8192, perMessageDeflate: {zlibDeflateOptions: {level: 3}},
+    noServer: true, maxPayload: 8192, perMessageDeflate: {zlibDeflateOptions: {level: 1}},
   })
   server.on('upgrade', (req, socket, head) => {
     if (req.url !== '/ws') {
@@ -84,10 +88,12 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
 
   function publish(room) {
     if (room.game.winner !== null) room.finished ||= Date.now()
-    for (const {ws, team} of room.seats) {
+    for (const {ws, team, encoder} of room.seats) {
       // Slow clients can skip an intermediate frame, but must get the result.
       if (!ws || (!room.finished && ws.bufferedAmount > 256 * 1024)) continue
-      send(ws, {type: 'snapshot', data: room.game.snapshot(team)})
+      const view = room.game.snapshot(team)
+      // Each frame builds on the last one sent, so skipped frames are never encoded.
+      send(ws, encoder ? {type: 'frame', data: encoder.encode(view)} : {type: 'snapshot', data: view})
     }
   }
 
@@ -125,9 +131,11 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
       ws.seat = {ws, room, token: randomBytes(24).toString('base64url'), team: room.seats.length, faction}
       room.seats.push(ws.seat)
       if (room.seats.length === 2) room.game = new Game({
-        ai: false, mapId: room.mapId, factions: room.seats.map(s => s.faction),
+        ai: false, cap: UNIT_LIMIT, mapId: room.mapId, factions: room.seats.map(s => s.faction),
       })
     }
+    // Pages loaded before an update to the server still get full snapshots.
+    ws.seat.encoder = msg.wire === 1 ? new Encoder() : null
     report(room)
     if (room.game) publish(room)
   }
@@ -178,6 +186,7 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
   })
 
   // Authoritative 20 Hz simulation. A missing player freezes both economy and combat.
+  // A late timer runs the missed steps, so a busy host doesn't slow the match.
   const timer = setInterval(() => {
     const now = Date.now()
     for (const room of rooms.values()) {
@@ -192,10 +201,18 @@ export async function createGameServer({dev = false, disconnectMs = 30000, waiti
       } else {
         const absent = room.seats.find(s => !s.ws)
         if (absent) {
+          room.stepped = undefined
           if (now - absent.lostAt >= disconnectMs) forfeit(absent)
         } else if (room.game) {
-          room.game.step(1 / 20)
-          if (++room.tick % 2 === 0 || room.game.winner !== null) publish(room)
+          room.behind = Math.min((room.behind ?? 0) + now - (room.stepped ?? now - 50), 250)
+          room.stepped = now
+          let due = false
+          while (room.behind >= 45 && room.game.winner === null) {
+            room.game.step(1 / 20)
+            room.behind -= 50
+            due ||= ++room.tick % 2 === 0
+          }
+          if (due || room.game.winner !== null) publish(room)
         }
       }
     }

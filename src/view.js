@@ -1,5 +1,6 @@
 import * as T from 'three'
-import { createModel, animateModel } from './models.js'
+import { createModel } from './models.js'
+import { Fleet } from './fleet.js'
 import { terrain, height, shadeMaterial } from './terrain.js'
 import { DEFS, roster, BUILD, maxShield } from '../shared/defs.js'
 import { MAPS } from '../shared/map.js'
@@ -10,6 +11,16 @@ const tilt=Math.sin(pitch), lean=Math.cos(pitch)
 const clamp=(n,a,b)=>Math.min(b,Math.max(a,n))
 const turn=(a,b,t)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*t
 const tau=Math.PI*2
+// Soft glows are painted once and stamped. Blurring every shot or explosion
+// separately slows large battles far more than drawing the units does.
+function sprite(size,from,to,stops) {
+  const canvas=document.createElement('canvas');canvas.width=canvas.height=size
+  const ctx=canvas.getContext('2d'),mid=size/2,g=ctx.createRadialGradient(mid,mid,mid*from,mid,mid,mid*to)
+  for(const [at,color] of stops)g.addColorStop(at,color)
+  ctx.fillStyle=g;ctx.fillRect(0,0,size,size)
+  return canvas
+}
+const stamp=(ctx,image,x,y,r)=>ctx.drawImage(image,x-r,y-r,2*r,2*r)
 const tops={commander:6.2,scout:2,tank:2.3,artillery:2.4,engineer:2.4,drone:5.1,factory:5.6,generator:5.4,extractor:4.6,turret:3.7,radar:6.3,
   lab:7.2,wind:8.4,depot:3.7,converter:5,fusion:6.4,skiff:2,arc:3.6,prism:5,flak:3,walker:5.3,lancer:2,bomber:5.4,colossus:3.2}
 
@@ -34,10 +45,12 @@ export class View {
     const rim=new T.DirectionalLight(0xd9f0ff,.6)
     rim.position.set(4,5,-7)
     this.scene.add(sun,sun.target,rim,new T.HemisphereLight(0xe0efff,0xb5b094,1.46))
-    this.shade=shadeMaterial()
-    this.shadePlane=new T.PlaneGeometry(2,2).rotateX(-Math.PI/2)
+    this.fleet=new Fleet(this.scene,shadeMaterial())
     this.blueprint=['#ff5d4f','#43ffca'].map(color=>new T.MeshBasicMaterial({color,transparent:true,opacity:.53,depthWrite:false}))
-    this.rubble=new T.MeshStandardMaterial({color:0x393839,roughness:1})
+    // A soft round stamp that clears the fog around a unit.
+    this.glow=sprite(128,.72/1.1,1.09/1.1,[[0,'#000'],[1,'#0000']])
+    this.flash=sprite(128,0,1,[[0,'#fffdd6'],[.24,'#ffb241'],[.6,'#ff600867'],[1,'#ff601000']])
+    this.smoke=['#676365b4','#24242ade'].map(core=>sprite(128,0,1,[[0,core],[.53,'#35363a9e'],[1,'#1e232800']]))
     this.units=new Map()
     this.fx=[]; this.shots=new Map()
     this.portraits=new Map()
@@ -112,7 +125,6 @@ export class View {
       this.prepareMap()
     }
     const {spawns}=field
-    for(const entry of this.units.values())this.scene.remove(entry.model,entry.shadow)
     this.units.clear();this.fx.length=0;this.shots.clear()
     this.team=team;this.lastEvent=0;this.zoom=1
     this.x=spawns[team].x;this.z=spawns[team].z+(team?6.6:-1.8)
@@ -207,12 +219,15 @@ export class View {
     ctx.globalCompositeOperation='source-over'
     ctx.clearRect(0,0,W,H);ctx.fillStyle='rgba(7,16,33,.59)';ctx.fillRect(0,0,W,H)
     ctx.globalCompositeOperation='destination-out'
+    const cleared=new Set()
     for(const u of snap.units){
       if(u.team!==this.team||u.progress<1)continue
       const x=u.x,z=u.z,r=DEFS[u.kind].sight
-      const g=ctx.createRadialGradient(x,z,r*.72,x,z,r*1.09)
-      g.addColorStop(0,'#000');g.addColorStop(1,'#0000')
-      ctx.fillStyle=g;ctx.fillRect(x-r*1.1,z-r*1.1,r*2.2,r*2.2)
+      // Units standing together clear the same patch of fog.
+      const spot=Math.round(x/3)+','+Math.round(z/3)+','+r
+      if(cleared.has(spot))continue
+      cleared.add(spot)
+      stamp(ctx,this.glow,x,z,r*1.1)
     }
     this.fogTexture.needsUpdate=true
   }
@@ -244,21 +259,15 @@ export class View {
     }
     ctx.closePath();ctx.strokeStyle='#edfbff';ctx.lineWidth=1.1*line;ctx.stroke()
   }
-  addModel(u,wreck) {
-    const model=createModel(u.kind,u.team??0,this.factions[u.team??0])
-    const shadow=new T.Mesh(this.shadePlane,this.shade)
-    const r=DEFS[u.kind].radius
-    shadow.scale.setScalar(r*1.58)
-    if(wreck){
-      if(DEFS[u.kind].air)model.getObjectByName("airframe").position.y=.31
-      model.traverse(o=>{if(o.isMesh)o.material=this.rubble})
-      model.rotation.z=.42
-      model.scale.set(.77,.27,.78)
-    }
-    this.scene.add(model,shadow)
-    const obj={model,shadow,yaw:u.yaw||0,aim:u.turretYaw||0,x:u.x,z:u.z}
+  track(u,wreck) {
+    const obj={wreck,yaw:u.yaw||0,aim:u.turretYaw||0,x:u.x,z:u.z}
     this.units.set(u.id,obj)
     return obj
+  }
+  // Near enough to the screen to be seen, or to cast a shadow into it.
+  near(p,margin=14) {
+    const m=margin*this.scale
+    return p.x>-m&&p.x<this.w+m&&p.y>-m&&p.y<this.h+m
   }
   update(snap) {
     this.factions=snap.factions
@@ -266,12 +275,10 @@ export class View {
     const all=new Set()
     for(const list of [snap.units,snap.wrecks])for(const u of list){
       all.add(u.id)
-      const obj=this.units.get(u.id)||this.addModel(u,list===snap.wrecks)
+      const obj=this.units.get(u.id)||this.track(u,list===snap.wrecks)
       obj.target=u
     }
-    for(const [id,obj] of this.units)if(!all.has(id)){
-      this.scene.remove(obj.model,obj.shadow);this.units.delete(id)
-    }
+    for(const id of this.units.keys())if(!all.has(id))this.units.delete(id)
     let latest=this.lastEvent
     for(const e of snap.events){
       if(e.id<=this.lastEvent)continue
@@ -280,7 +287,8 @@ export class View {
       const audible=p.x>-100&&p.x<this.w+100&&p.y>-100&&p.y<this.h+100
       if(audible||e.type==='built'&&e.team===this.team)
         this.sound.play(e.type==='fire'?'shot':e.type,.67,clamp(2*p.x/this.w-1,-1,1))
-      if(audible)this.fx.push({...e,t:0})
+      // In the thick of a battle, small flashes give way to explosions.
+      if(audible&&(this.fx.length<240||e.type==='explode'))this.fx.push({...e,t:0})
     }
     this.lastEvent=latest
     const shots=new Map()
@@ -309,20 +317,22 @@ export class View {
     const k=1-Math.exp(-dt*19)
     this.clock.value=t
     for(const o of this.units.values()){
-      const u=o.target,m=o.model
+      const u=o.target
       const moving=Math.hypot(u.x-o.x,u.z-o.z)>.028
       o.x+=(u.x-o.x)*k;o.z+=(u.z-o.z)*k
-      const y=this.floor(u,o)
-      o.shadow.position.set(o.x,y+.085,o.z)
-      m.position.set(o.x,y,o.z)
-      if(u.yaw==null)continue
-      o.yaw=turn(o.yaw,u.yaw,k*.82);o.aim=turn(o.aim,u.turretYaw,k)
-      m.rotation.y=o.yaw
-      m.scale.y=.12+.88*u.progress
-      if(u.kind==='wind')o.spin=(o.spin||0)+dt*snap.resources.wind/15
+      if(!o.wreck){
+        o.yaw=turn(o.yaw,u.yaw,k*.82);o.aim=turn(o.aim,u.turretYaw,k)
+        if(u.kind==='wind')o.spin=(o.spin||0)+dt*snap.resources.wind/15
+      }
+      const y=o.y=this.floor(u,o)
+      o.seen=this.near(this.project(o,y))
+      if(!o.seen)continue
+      this.fleet.shadow(o.x,y+.085,o.z,DEFS[u.kind].radius*1.58)
       const clock=u.kind==='wind'?o.spin:u.kind==='converter'&&u.progress===1&&!u.metalRate?0:t
-      animateModel(m,clock,moving,o.aim-o.yaw)
+      this.fleet.add({kind:u.kind,team:u.team,faction:this.factions[u.team??0],x:o.x,y,z:o.z,
+        yaw:o.yaw,progress:u.progress,clock,moving,aim:o.aim-o.yaw,wreck:o.wreck})
     }
+    this.fleet.flush()
     this.preview(plan)
     this.renderer.render(this.scene,this.camera)
     const ctx=this.overlay
@@ -333,7 +343,9 @@ export class View {
     if(group)this.groupOrders(selection,snap,t)
     for(const u of snap.units){
       const o=this.units.get(u.id),d=DEFS[u.kind],sel=selection.has(u.id),enemy=u.team!==this.team
-      const base=this.project(o,this.floor(u,o)),r=(d.radius+.7)*this.scale
+      // Selected structures may show a range ring that reaches into view.
+      if(!o.seen&&!(sel&&!group)&&!d.builder)continue
+      const base=this.project(o,o.y),r=(d.radius+.7)*this.scale
       if(sel||hover===u.id){
         const col=enemy?'#ff6f56':sel?'#70f5ff':'#dafaff'
         this.ring(base,group?r*.79:r,group?col+'d0':col,sel&&!group)
@@ -346,18 +358,18 @@ export class View {
       if(!enemy&&d.builder&&u.orders.length)this.beam(u,snap,t)
       const ratio=u.hp/d.hp
       if(u.rank>0){
-        const top=this.project(o,this.floor(u,o)+tops[u.kind]+.75+d.radius*.2)
+        const top=this.project(o,o.y+tops[u.kind]+.75+d.radius*.2)
         const x=top.x+clamp((d.radius+1)*this.scale*1.2,31,76)/2+10
-        ctx.save()
-        ctx.strokeStyle='#ffdb74';ctx.shadowColor='#06121a';ctx.shadowBlur=3;ctx.lineWidth=2
+        ctx.beginPath()
         for(let i=0;i<u.rank;i++){
           const y=top.y-1-i*4
-          ctx.beginPath();ctx.moveTo(x-4,y);ctx.lineTo(x,y-2.7);ctx.lineTo(x+4,y);ctx.stroke()
+          ctx.moveTo(x-4,y);ctx.lineTo(x,y-2.7);ctx.lineTo(x+4,y)
         }
-        ctx.restore()
+        ctx.strokeStyle='#06121ab0';ctx.lineWidth=4;ctx.stroke()
+        ctx.strokeStyle='#ffdb74';ctx.lineWidth=2;ctx.stroke()
       }
       if((sel&&!group)||enemy||hover===u.id||ratio<.999||u.shield<maxShield(this.factions[u.team],u.kind)*.99||u.progress<1||u.production>0){
-        const p=this.project(o,this.floor(u,o)+tops[u.kind]*(.12+.88*u.progress)+.75+d.radius*.2)
+        const p=this.project(o,o.y+tops[u.kind]*(.12+.88*u.progress)+.75+d.radius*.2)
         const width=clamp((d.radius+1)*this.scale*1.2,31,76), x=Math.round(p.x-width/2),y=Math.round(p.y)-4
         ctx.fillStyle='#071513ce';ctx.fillRect(x-2,y-2,width+4,7)
         ctx.fillStyle=enemy?'#ff7560':ratio>.48?'#72f599':ratio>.23?'#ffcb63':'#ff6756'
@@ -464,10 +476,10 @@ export class View {
     ctx.restore()
   }
   markDeposits(snap,mode,t) {
-    const ctx=this.overlay
+    const ctx=this.overlay,extractors=snap.units.filter(u=>u.kind==='extractor')
     for(const v of this.field.deposits){
       const p=this.project(v)
-      if(p.x<0||p.x>this.w||p.y<0||p.y>this.h||snap.units.some(u=>u.kind==='extractor'&&Math.hypot(u.x-v.x,u.z-v.z)<1))continue
+      if(p.x<0||p.x>this.w||p.y<0||p.y>this.h||extractors.some(u=>Math.hypot(u.x-v.x,u.z-v.z)<1))continue
       if(mode==='extractor')this.ring(p,3*this.scale+Math.sin(t*4)*3,'#9bff97',true)
       ctx.save();ctx.translate(p.x,p.y-1.65*this.scale)
       ctx.lineWidth=1.25;ctx.fillStyle='#102322de';ctx.strokeStyle=v.rich?'#ffce5c':'#b7f7d4'
@@ -483,15 +495,24 @@ export class View {
   }
   effects(ctx,dt,k) {
     ctx.save();ctx.globalCompositeOperation='lighter'
-    for(const shot of this.shots.values()){
-      const p=this.project(shot,shot.y)
-      for(const key of ['x','z','y'])shot[key]+=(shot.target[key]-shot[key])*k
-      const q=this.project(shot,shot.y)
-      ctx.strokeStyle=shot.team?'#ff7031':'#42bdff';ctx.shadowBlur=9
-      ctx.shadowColor=ctx.strokeStyle;ctx.lineWidth=3.5
-      ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke()
-      ctx.fillStyle='#fff';ctx.fillRect(q.x-2,q.y-2,4,4)
+    const tips=[]
+    for(const team of [0,1]){
+      ctx.beginPath()
+      for(const shot of this.shots.values()){
+        if(shot.team!==team)continue
+        const p=this.project(shot,shot.y)
+        for(const key of ['x','z','y'])shot[key]+=(shot.target[key]-shot[key])*k
+        const q=this.project(shot,shot.y)
+        if(!this.near(q,2))continue
+        ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);tips.push(q)
+      }
+      const color=team?'#ff7031':'#42bdff'
+      for(const [width,alpha] of [[13,'1c'],[8,'38'],[3.5,'ff']]){
+        ctx.lineWidth=width;ctx.strokeStyle=color+alpha;ctx.stroke()
+      }
     }
+    ctx.fillStyle='#fff'
+    for(const q of tips)ctx.fillRect(q.x-2,q.y-2,4,4)
     ctx.restore()
     this.fx=this.fx.filter(e=>{
       e.t+=dt
@@ -514,24 +535,20 @@ export class View {
             const a=j*2.4+e.id,rad=r*(.29+.52*f)
             const x=p.x+Math.cos(a)*r*.67*f+r*f*.44
             const y=p.y-(1.46+Math.sin(a)*.77)*f*r
-            const smoke=ctx.createRadialGradient(x,y,0,x,y,rad)
-            smoke.addColorStop(0,j%3?'#24242ade':'#676365b4')
-            smoke.addColorStop(.53,'#35363a9e')
-            smoke.addColorStop(1,'#1e232800')
-            ctx.fillStyle=smoke;ctx.fillRect(x-rad,y-rad,2*rad,2*rad)
+            stamp(ctx,this.smoke[j%3?1:0],x,y,rad)
           }
           ctx.globalAlpha=Math.max(0,1-1.6*f)
         }
-        const glow=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,r*(.43+f))
-        glow.addColorStop(0,'#fffdd6');glow.addColorStop(.24,'#ffb241');glow.addColorStop(.6,'#ff600867');glow.addColorStop(1,'#ff601000')
-        ctx.globalCompositeOperation='lighter';ctx.fillStyle=glow;ctx.fillRect(p.x-r*2,p.y-r*2,4*r,4*r)
-        ctx.strokeStyle='#ffad4e';ctx.lineWidth=1.8
+        ctx.globalCompositeOperation='lighter'
+        stamp(ctx,this.flash,p.x,p.y,r*(.43+f))
+        ctx.strokeStyle='#ffad4e';ctx.lineWidth=1.8;ctx.beginPath()
         for(let i=0;i<(big?36:6);i++){
           const a=i*7.17+e.id,r1=(i%7+1)*.58*r*f
           const y=p.y+(big?r*(f*f*2.6-f*1.24):0)
-          ctx.beginPath();ctx.moveTo(p.x+Math.cos(a)*r1,y+Math.sin(a)*r1*.84)
-          ctx.lineTo(p.x+Math.cos(a)*r1*1.15,y+Math.sin(a)*r1*.97);ctx.stroke()
+          ctx.moveTo(p.x+Math.cos(a)*r1,y+Math.sin(a)*r1*.84)
+          ctx.lineTo(p.x+Math.cos(a)*r1*1.15,y+Math.sin(a)*r1*.97)
         }
+        ctx.stroke()
       }
       ctx.restore();return true
     })

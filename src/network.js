@@ -1,3 +1,5 @@
+import { Decoder } from '../shared/wire.js'
+
 // Session storage survives a reload of this tab. A normal navigation must
 // never take over the seat of a different tab, even if its storage was copied.
 const savedSeat = 'ironwake.match'
@@ -72,12 +74,13 @@ export class Network {
   connect(request) {
     const socket = this.socket = new WebSocket(this.endpoint)
     let seen = Date.now()
+    const decoder = new Decoder()
     this.watchdog = setInterval(() => {
       // A sleeping device or broken route may silently drop TCP without a close event.
       if (this.socket === socket && Date.now() - seen > 12000) this.lost()
     }, 2000)
     socket.onopen = () => {
-      if (socket === this.socket) socket.send(JSON.stringify(request))
+      if (socket === this.socket) socket.send(JSON.stringify({...request, wire: 1}))
     }
     socket.onclose = () => {
       if (socket === this.socket) this.lost()
@@ -91,10 +94,11 @@ export class Network {
         this.status = msg.status
         if (['playing', 'disconnected'].includes(msg.status.state)) this.remember()
         this.onStatus(this.status)
-      } else if (msg.type === 'snapshot') {
-        this.finished = msg.data.winner != null
+      } else if (msg.type === 'frame') {
+        const view = decoder.decode(msg.data)
+        this.finished = view.winner != null
         if (this.finished) this.remember()
-        this.onSnapshot(msg.data)
+        this.onSnapshot(view)
       } else if (msg.type === 'error') {
         this.onError(msg.message)
         if (msg.fatal) this.close()

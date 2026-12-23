@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { on, once } from 'node:events'
 import { WebSocket } from 'ws'
+import { Decoder } from '../shared/wire.js'
 
 const [url, commit] = process.argv.slice(2)
 if (!URL.canParse(url) || !/^https?:\/\//i.test(url)) {
@@ -64,14 +65,18 @@ async function connect(request) {
   const frames = on(socket, 'message', { signal, close: ['close'] })
   await once(socket, 'open', { signal })
   const send = message => socket.send(JSON.stringify(message))
-  send(request)
+  send({ ...request, wire: 1 })
+  const decoder = new Decoder()
   async function read(type) {
     while (true) {
       const { value, done } = await frames.next()
       assert.ok(!done, `Socket closed while waiting for ${type}`)
       const message = JSON.parse(value[0])
       if (message.type === 'error') throw new Error(message.message)
-      if (message.type === type) return message[type === 'status' ? 'status' : 'data']
+      if (message.type === 'frame') {
+        const view = decoder.decode(message.data)
+        if (type === 'snapshot') return view
+      } else if (message.type === type) return message.status
     }
   }
   return { send, read }

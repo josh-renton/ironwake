@@ -91,6 +91,8 @@ Build a Research Lab from the **Industry** tab, then open research with U. Mecha
 
 Wind turbines are cheap, but their output rises and falls with the weather and differs by battlefield. Depots raise storage limits. Converters turn surplus energy into metal and stand by when power is needed elsewhere. Extractors on gold deposits yield more metal.
 
+Each side can field 500 units in a solo skirmish and 300 online.
+
 Combat units earn experience from damage and kills. Each of the three ranks above Recruit adds damage and shortens reloads.
 
 | Battlefield | Size | Wind | Character |

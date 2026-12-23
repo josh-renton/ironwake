@@ -283,23 +283,61 @@ class Navigation {
   }
 }
 
+// Files units by position, so each one only looks at its own neighborhood.
+class Crowd {
+  constructor(cell) {
+    this.cell = cell
+    this.cells = new Map()
+  }
+
+  fill(units) {
+    this.cells.clear()
+    for (const u of units) this.add(u)
+    return this
+  }
+
+  add(u) {
+    const key = Math.floor(u.z / this.cell) * 4096 + Math.floor(u.x / this.cell)
+    const list = this.cells.get(key)
+    if (list) list.push(u)
+    else this.cells.set(key, [u])
+  }
+
+  // Calls back for everything that may be within reach, until one returns true.
+  some(p, reach, fn) {
+    const { cell, cells } = this
+    const right = Math.floor((p.x + reach) / cell), bottom = Math.floor((p.z + reach) / cell)
+    for (let z = Math.floor((p.z - reach) / cell); z <= bottom; z++) {
+      for (let x = Math.floor((p.x - reach) / cell); x <= right; x++) {
+        const list = cells.get(z * 4096 + x)
+        if (list) for (const u of list) if (fn(u)) return true
+      }
+    }
+    return false
+  }
+}
+const longestSight = Math.max(...Object.values(DEFS).map(d => d.sight))
+const widest = Math.max(...Object.values(DEFS).map(d => d.radius))
+// How often a unit that already has a target looks for a better one.
+const RETARGET = 5
+
 function windOutput(map, time) {
   // A pair of long gust cycles makes the same forecast apply to both teams.
   return Math.round(map.wind * (15 + 6 * Math.sin(time / 7) + 3 * Math.sin(time / 13)))
 }
 
 const baseStorage = { metalCap: 1500, energyCap: 3000 }
-function stock(map) {
+function stock(map, cap) {
   return {
     metal: 650, energy: 1200, ...baseStorage,
-    metalRate: 9, energyRate: 32, working: 1, count: opening.length, cap: 120,
+    metalRate: 9, energyRate: 32, working: 1, count: opening.length, cap,
     grossMetal: 9, grossEnergy: 32, metalUse: 0, energyUse: 0, metalDemand: 0, energyDemand: 0,
     wind: windOutput(map, 0), converters: 0,
   }
 }
 
 export class Game {
-  constructor({ ai = false, mapId = 'talus', factions = ['combine', 'combine'] } = {}) {
+  constructor({ ai = false, mapId = 'talus', factions = ['combine', 'combine'], cap = 500 } = {}) {
     if (typeof mapId !== 'string' || !Object.hasOwn(MAPS, mapId)) throw new RangeError('Unknown battlefield')
     if (factions.length !== 2 || !factions.every(isFaction)) throw new RangeError('Unknown faction')
     this.factions = [...factions]
@@ -313,7 +351,11 @@ export class Game {
     this.events = []
     this.projectiles = []
     this.nextId = 1
-    this.resources = [stock(this.map), stock(this.map)]
+    this.ticks = 0
+    this.watch = [new Crowd(24), new Crowd(24)]
+    this.targets = [new Crowd(12), new Crowd(12)]
+    this.traffic = new Crowd(5)
+    this.resources = [stock(this.map, cap), stock(this.map, cap)]
     this.tech = [0, 1].map(() => ({ tier: 1, researching: false, progress: 0 }))
     this.nav = new Navigation(this.map)
     this.bot = ai ? { next: 3, wave: 52, waveCount: 0, trained: 0 } : null
@@ -349,12 +391,36 @@ export class Game {
   }
 
   canSee(team, p, sensor = 'sight') {
-    return this.sensors[team].some(s => (s.x - p.x) ** 2 + (s.z - p.z) ** 2 <= DEFS[s.kind][sensor] ** 2)
+    const reaches = s => (s.x - p.x) ** 2 + (s.z - p.z) ** 2 <= DEFS[s.kind][sensor] ** 2
+    // Units may have moved a little since the lookout was filed.
+    return sensor === 'radar' ? this.radars[team].some(reaches) : this.watch[team].some(p, longestSight + 1, reaches)
   }
 
   updateVision() {
-    this.sensors = [0, 1].map(team => this.units.filter(u => u.team === team && u.progress === 1))
-    this.visible = new Set(this.units.filter(u => this.canSee(1 - u.team, u)).map(u => u.id))
+    this.radars = [[], []]
+    for (const crowd of [...this.watch, ...this.targets]) crowd.cells.clear()
+    for (const u of this.units) {
+      if (u.progress < 1) continue
+      this.watch[u.team].add(u)
+      if (DEFS[u.kind].radar) this.radars[u.team].push(u)
+    }
+    this.visible = new Set()
+    for (const u of this.units) {
+      // Whoever saw a unit last most likely still does.
+      const s = u.spotter
+      const seen = s && s.hp > 0 && s.progress === 1 && this.byId.has(s.id) && (s.x - u.x) ** 2 + (s.z - u.z) ** 2 <= DEFS[s.kind].sight ** 2
+      if (!seen) {
+        u.spotter = null
+        this.watch[1 - u.team].some(u, longestSight, s => {
+          if ((s.x - u.x) ** 2 + (s.z - u.z) ** 2 > DEFS[s.kind].sight ** 2) return false
+          u.spotter = s
+          return true
+        })
+      }
+      if (!u.spotter) continue
+      this.visible.add(u.id)
+      this.targets[u.team].add(u)
+    }
   }
 
   labs(team) {
@@ -718,17 +784,22 @@ export class Game {
   }
 
   acquire(u) {
-    if (!DEFS[u.kind].damage) return null
+    const { damage, range } = DEFS[u.kind]
+    if (!damage) return null
+    const focus = u.focus
+    if (focus && (this.ticks + u.id) % RETARGET && focus.hp > 0 && this.visible.has(focus.id) && this.inRange(u, focus)) return focus
     let best = null, score = Infinity
-    for (const t of this.units) {
-      if (t.team === u.team || !this.visible.has(t.id) || !this.inRange(u, t)) continue
+    this.targets[1 - u.team].some(u, range + widest + 1, t => {
+      if (t.hp <= 0 || !this.visible.has(t.id)) return
       const preferred = DEFS[u.kind].armorBonus && DEFS[t.kind].armored
       const rank = distance(u, t) + (DEFS[t.kind].damage ? 0 : 50) - (preferred ? 30 : 0)
-      if (rank < score) {
+      // Checking for cliffs in the way costs the most, so it comes last.
+      if (rank < score && this.inRange(u, t)) {
         score = rank
         best = t
       }
-    }
+    })
+    u.focus = best
     return best
   }
 
@@ -856,18 +927,20 @@ export class Game {
       const p = { x: u.x + x, z: u.z + z }
       if (d.air ? coords(this.map, p.x, p.z) : this.nav.clear(p, d.radius, d.hover)) Object.assign(u, p)
     }
-    for (let i = 0; i < movers.length; i++) {
-      const a = movers[i], da = DEFS[a.kind]
-      for (let j = 0; j < i; j++) {
-        const b = movers[j], db = DEFS[b.kind]
-        if (da.air !== db.air || Math.abs(a.x - b.x) > 5 || Math.abs(a.z - b.z) > 5) continue
+    this.traffic.fill(movers)
+    for (const a of movers) {
+      const da = DEFS[a.kind]
+      this.traffic.some(a, 5, b => {
+        if (b.id >= a.id) return
+        const db = DEFS[b.kind]
+        if (da.air !== db.air || Math.abs(a.x - b.x) > 5 || Math.abs(a.z - b.z) > 5) return
         const overlap = da.radius + db.radius + 0.25 - distance(a, b)
-        if (overlap <= 0) continue
+        if (overlap <= 0) return
         const yaw = distance(a, b) ? direction(b, a) : a.id
         const dx = Math.sin(yaw) * overlap * 0.5, dz = Math.cos(yaw) * overlap * 0.5
         push(a, dx, dz)
         push(b, -dx, -dz)
-      }
+      })
     }
   }
 
@@ -973,6 +1046,7 @@ export class Game {
   step(dt) {
     if (this.winner !== null || !Number.isFinite(dt) || dt <= 0) return
     this.time += dt
+    this.ticks++
     this.events = this.events.filter(e => this.time - e.at <= 0.4)
     this.wrecks = this.wrecks.filter(w => this.time - w.at < 240)
     if (this.bot) this.computer()

@@ -176,3 +176,35 @@ test('a huge order on the largest map is spread out, fair and still arrives', ()
     assert.ok(there > 54, there + ' of 60 arrived')
   })
 })
+
+test('two armies at the unit limit fight without slowing the match', () => {
+  const g = new Game({ mapId: 'sable', cap: 300 })
+  const { WIDTH, HEIGHT } = g.map
+  for (const team of [0, 1]) {
+    const c = { x: WIDTH / 2 + (team ? 45 : -45), z: HEIGHT / 2 }
+    let left = 280
+    for (let r = 2; left; r += 4) for (let a = 0; a < 6.28 && left; a += 4 / r) {
+      const p = { x: c.x + Math.sin(a) * r, z: c.z + Math.cos(a) * r }
+      if (g.nav.clear(p, 2)) { g.add('tank', team, p.x, p.z, 0); left-- }
+    }
+    const ids = g.units.filter(u => u.team === team && u.kind === 'tank').map(u => u.id)
+    assert.equal(g.command(team, { type: 'attackMove', ids, x: WIDTH / 2, z: HEIGHT / 2 }), null)
+  }
+  const before = g.units.length
+  const ticks = Array.from({ length: 160 }, () => {
+    const start = performance.now()
+    g.step(0.05)
+    return performance.now() - start
+  }).sort((a, b) => a - b)
+  assert.ok(g.units.length < before, 'nobody was destroyed')
+  // Usually about 2 ms. The wide margin allows for slow test machines.
+  assert.ok(ticks[80] < 25, 'median step took ' + ticks[80].toFixed(1) + ' ms')
+})
+
+test('the unit limit applies to production', () => {
+  const g = new Game({ cap: 12 })
+  const factory = g.units.find(u => u.kind === 'factory' && u.team === 0)
+  for (let i = 0; i < 3; i++) g.command(0, { type: 'produce', ids: [factory.id], kind: 'scout' })
+  frames(g, 60)
+  assert.equal(g.units.filter(u => u.team === 0).length, 12)
+})
