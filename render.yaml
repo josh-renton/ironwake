@@ -10,7 +10,8 @@ services:
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /healthz
-    autoDeployTrigger: commit
+    # GitHub Actions deploys through a deploy hook once the unit tests pass.
+    autoDeployTrigger: "off"
     buildFilter:
       ignoredPaths:
         - README.md
