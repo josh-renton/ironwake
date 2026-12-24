@@ -1,14 +1,14 @@
 import './style.css'
 import { View } from './view.js'
 import { Game } from '../shared/game.js'
-import { DEFS, BUILD, TECH, canBuild, isFaction } from '../shared/defs.js'
+import { DEFS, BUILD, TECH, DIFFICULTIES, canBuild, isFaction } from '../shared/defs.js'
 import { MAPS } from '../shared/map.js'
 import { Sound } from './audio.js'
 import { $, icon, initHUD, renderHUD, selected, actions, hotkeys, toast } from './hud.js'
 
-const savedField='ironwake.field',savedFaction='ironwake.faction'
 import { Lobby } from './lobby.js'
 
+const savedField='ironwake.field',savedFaction='ironwake.faction',savedDifficulty='ironwake.difficulty'
 const world=$('#world'), map=$('#map')
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z)
 class Client {
@@ -21,10 +21,13 @@ class Client {
     this.bind()
     let field
     this.faction='combine'
+    this.difficulty='easy'
     try{
       field=localStorage.getItem(savedField)
       const faction=localStorage.getItem(savedFaction)
       if(isFaction(faction))this.faction=faction
+      const difficulty=localStorage.getItem(savedDifficulty)
+      if(Object.hasOwn(DIFFICULTIES,difficulty))this.difficulty=difficulty
     }catch{/* Storage may be disabled. */}
     this.solo(Object.hasOwn(MAPS,field??'')?field:'talus')
     const code=new URLSearchParams(location.search).get('room')
@@ -43,7 +46,8 @@ class Client {
     this.lobby.hide()
     $('.minimap').classList.remove('large')
     $('#expand').innerHTML=icon('expand')
-    $('#match').textContent=online?'Online 1v1 · '+(team?'Red':'Blue')+' team':'Skirmish · Awaiting orders'
+    $('#match').textContent=online?'Online 1v1 · '+(team?'Red':'Blue')+' team':'Awaiting orders'
+    $('#difficulty').hidden=online
     $('#toast').hidden=true
     $('#battlefield span').textContent=this.field.name
     $('#battlefield').disabled=online
@@ -55,12 +59,19 @@ class Client {
     this.faction=id
     try{localStorage.setItem(savedFaction,id)}catch{/* The choice still applies until this page closes. */}
   }
-  solo(mapId=this.field.id){
+  setDifficulty(difficulty){
+    this.sim.setDifficulty(difficulty)
+    this.difficulty=difficulty
+    $('#difficulty').innerHTML='AI · '+DIFFICULTIES[difficulty].name+icon('down')
+    try{localStorage.setItem(savedDifficulty,difficulty)}catch{/* Keep the choice in this tab. */}
+    this.accept(this.sim.snapshot(0))
+  }
+  solo(mapId=this.field.id,difficulty=this.difficulty){
     this.lobby.leave()
     this.reset(0,false,mapId)
     try{localStorage.setItem(savedField,mapId)}catch{/* The choice still applies to this battle. */}
-    this.sim=new Game({ai:true,mapId,factions:[this.faction,this.faction==='combine'?'array':'combine']})
-    this.accept(this.sim.snapshot(0))
+    this.sim=new Game({ai:true,mapId,difficulty,factions:[this.faction,this.faction==='combine'?'array':'combine']})
+    this.setDifficulty(difficulty)
   }
   accept(snap){
     const over=snap.winner!==null
@@ -142,7 +153,10 @@ class Client {
     this.setMode(null)
   }
   action(mode){
-    if(['stop','cancel','toggle'].includes(mode)){
+    if(mode==='selfDefense'){
+      const armed=selected(this).filter(u=>u.selfDefense!==undefined)
+      this.command({type:mode,ids:armed.map(u=>u.id),enabled:armed.some(u=>!u.selfDefense)})
+    }else if(['stop','cancel','toggle'].includes(mode)){
       this.command({type:mode});this.setMode(null)
     } else {
       this.sound.play('click');this.setMode(this.mode===mode?null:mode)

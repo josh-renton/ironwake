@@ -1,4 +1,4 @@
-import { BUILD, DEFS, TECH, RANKS, FACTIONS, SHIELD_DELAY, isFaction, swap, roster, maxShield, canBuild, researchSpeed } from './defs.js'
+import { BUILD, DEFS, TECH, RANKS, FACTIONS, DIFFICULTIES, SHIELD_DELAY, isFaction, swap, roster, maxShield, canBuild, researchSpeed } from './defs.js'
 import { MAPS } from './map.js'
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
@@ -13,7 +13,7 @@ const canHit = (u, target) => {
 const MAX_QUEUE = 24
 const pointOrders = ['move', 'patrol', 'attackMove', 'build', 'rally']
 const targetOrders = ['attack', 'repair', 'reclaim']
-const commands = [...pointOrders, ...targetOrders, 'produce', 'cancel', 'stop', 'toggle']
+const commands = [...pointOrders, ...targetOrders, 'produce', 'cancel', 'stop', 'toggle', 'selfDefense']
 const opening = [
   ['commander', 0, 0, 0.68], ['factory', -15, -9, 0], ['generator', -1, -15, 0],
   ['extractor', -23, 3, 0], ['turret', 16, -12, 2.1], ['radar', -26, -14, 0],
@@ -534,6 +534,8 @@ const longestSight = Math.max(...Object.values(DEFS).map(d => d.sight))
 const widest = Math.max(...Object.values(DEFS).map(d => d.radius))
 // How often a unit that already has a target looks for a better one.
 const RETARGET = 5
+const RESPONSE_SECONDS = 6
+const DEFENSE_RADIUS = 24
 
 function windOutput(map, time) {
   // A pair of long gust cycles makes the same forecast apply to both teams.
@@ -551,7 +553,7 @@ function stock(map, cap) {
 }
 
 export class Game {
-  constructor({ ai = false, mapId = 'talus', factions = ['combine', 'combine'], cap = 500 } = {}) {
+  constructor({ ai = false, difficulty = 'normal', mapId = 'talus', factions = ['combine', 'combine'], cap = 500 } = {}) {
     if (typeof mapId !== 'string' || !Object.hasOwn(MAPS, mapId)) throw new RangeError('Unknown battlefield')
     if (factions.length !== 2 || !factions.every(isFaction)) throw new RangeError('Unknown faction')
     this.factions = [...factions]
@@ -572,7 +574,8 @@ export class Game {
     this.resources = [stock(this.map, cap), stock(this.map, cap)]
     this.tech = [0, 1].map(() => ({ tier: 1, researching: false, progress: 0 }))
     this.nav = new Navigation(this.map)
-    this.bot = ai ? { next: 3, wave: 52, waveCount: 0, trained: 0 } : null
+    this.bot = ai ? { trained: 0 } : null
+    if (ai) this.setDifficulty(difficulty)
     for (const team of [0, 1]) {
       const spawn = this.map.spawns[team]
       const sign = team ? -1 : 1
@@ -592,6 +595,7 @@ export class Game {
     }
     u.shield = maxShield(this.factions[team], kind)
     u.hitAt = -Infinity
+    if (DEFS[kind].damage) u.selfDefense = true
     if (kind === 'converter') u.enabled = true
     if (kind === 'extractor' && this.map.deposits.some(p => p.rich && distance(u, p) < 0.5)) u.metalRate = 10
     if (kind === 'depot' && progress === 1) this.updateStorage(team, 1)
@@ -686,6 +690,20 @@ export class Game {
     const own = [...new Set(ids)].map(id => this.byId.get(id)).filter(u => u && u.team === team && u.progress === 1)
     if (!own.length) return 'Select a completed unit'
 
+    if (type === 'selfDefense') {
+      if (typeof order.enabled !== 'boolean') return 'Choose a self-defense setting'
+      const armed = own.filter(u => DEFS[u.kind].damage)
+      if (!armed.length) return 'Select an armed unit'
+      for (const u of armed) {
+        u.selfDefense = order.enabled
+        if (!u.selfDefense) {
+          this.endDefense(u)
+          u.focus = null
+        }
+      }
+      return null
+    }
+
     if (type === 'toggle') {
       const converters = own.filter(u => u.kind === 'converter')
       if (!converters.length) return 'Select a converter'
@@ -717,6 +735,7 @@ export class Game {
     }
     if (type === 'stop') {
       for (const u of own) {
+        this.endDefense(u)
         u.orders = []
         u.route = null
         u.patrolStart = null
@@ -762,6 +781,7 @@ export class Game {
       const u = actors[i]
       const next = { ...action }
       if (formation) Object.assign(next, places[i])
+      if (!append || !u.orders.length) this.endDefense(u)
       if (!append) {
         u.orders = []
         u.route = null
@@ -1062,6 +1082,32 @@ export class Game {
     return best
   }
 
+  endDefense(u) {
+    u.threat = null
+    if (u.post) {
+      u.route = null
+      u.post = null
+    }
+  }
+
+  defend(u, dt) {
+    const threat = u.threat
+    const attacker = threat && this.byId.get(threat.id)
+    if (attacker && this.time < threat.until && this.visible.has(attacker.id)) {
+      if (this.inRange(u, attacker)) return attacker
+      // Only an idle unit may leave its post. Orders always own their route.
+      if (threat.pursue && !u.orders.length && DEFS[u.kind].speed) {
+        u.post ??= position(u)
+        const remaining = DEFENSE_RADIUS - distance(u.post, u)
+        if (remaining > 0) this.go(u, attacker, Math.min(dt, remaining / DEFS[u.kind].speed))
+        return null
+      }
+    }
+    u.threat = null
+    if (u.post && this.go(u, u.post, dt)) this.endDefense(u)
+    return null
+  }
+
   act(u, dt, tasks) {
     const d = DEFS[u.kind]
     if (u.kind === 'commander') u.hp = Math.min(d.hp, u.hp + 3 * dt)
@@ -1074,7 +1120,7 @@ export class Game {
       const target = this.byId.get(order.target)
       if (!target || !this.visible.has(target.id)) {
         // Never track a hidden target. Continue only to its last known point.
-        if (d.speed) u.orders[0] = { type: 'attackMove', ...position(order) }
+        if (d.speed) u.orders[0] = { type: u.selfDefense ? 'attackMove' : 'move', ...position(order) }
         else this.complete(u)
       } else {
         Object.assign(order, position(target))
@@ -1082,7 +1128,8 @@ export class Game {
         else if (d.speed) this.go(u, target, dt)
       }
     }
-    enemy ??= this.acquire(u)
+    if (u.selfDefense && (u.threat || u.post)) enemy ??= this.defend(u, dt)
+    if (u.selfDefense || order?.type === 'attackMove') enemy ??= this.acquire(u)
     if (order?.type === 'move' || (!enemy && (order?.type === 'attackMove' || order?.type === 'patrol'))) {
       if (order.type === 'patrol') u.patrolStart ??= position(u)
       if (this.go(u, order, dt)) {
@@ -1148,6 +1195,9 @@ export class Game {
         u.hp -= dealt - absorbed
         u.hitAt = this.time
         if (!shooter) continue
+        if (u.selfDefense && u.progress === 1 && canHit(u, shooter) && this.visible.has(shooter.id)) {
+          u.threat = { id: shooter.id, until: this.time + RESPONSE_SECONDS, pursue: !u.orders.length }
+        }
         shooter.xp += dealt
         if (u.hp === 0) {
           shooter.kills++
@@ -1203,12 +1253,32 @@ export class Game {
     }
   }
 
+  setDifficulty(difficulty) {
+    if (!this.bot) throw new Error('Difficulty is only available in a skirmish')
+    if (typeof difficulty !== 'string' || !Object.hasOwn(DIFFICULTIES, difficulty)) throw new RangeError('Unknown difficulty')
+    if (this.bot.difficulty === difficulty) return
+    const level = DIFFICULTIES[difficulty]
+    Object.assign(this.bot, { difficulty, next: this.time + 3, wave: this.time + level.firstWave, waveCount: 0 })
+
+    // Retire raids from the previous level without cancelling construction.
+    for (const unit of this.units) {
+      if (unit.team !== 1) continue
+      this.endDefense(unit)
+      if (unit.orders[0]?.type === 'attackMove') this.complete(unit)
+      if (difficulty === 'practice') unit.vx = unit.vz = 0
+    }
+    if (difficulty === 'practice') {
+      this.projectiles = this.projectiles.filter(p => p.team !== 1)
+    }
+  }
+
   computer() {
     const bot = this.bot
     if (this.time < bot.next) return
+    const level = DIFFICULTIES[bot.difficulty]
     const { deposits, spawns, WIDTH, HEIGHT } = this.map
     const base = spawns[1]
-    bot.next = this.time + 2
+    bot.next = this.time + level.thinkTime
     const own = this.units.filter(u => u.team === 1 && u.progress === 1)
     const commander = own.find(u => u.kind === 'commander')
     if (!commander) return
@@ -1216,7 +1286,7 @@ export class Game {
     const enemies = this.units.filter(u => u.team === 0 && this.visible.has(u.id))
     const tech = this.tech[1]
     const count = kind => own.filter(u => u.kind === kind).length
-    if (count('lab') && !tech.researching && tech.tier < 3 && (tech.tier === 1 || count('extractor') >= 3)) {
+    if (this.time >= level.researchAfter && count('lab') && !tech.researching && tech.tier < 3 && (tech.tier === 1 || count('extractor') >= 3)) {
       this.command(1, { type: 'research' })
     }
     if (bot.tier !== tech.tier) {
@@ -1231,6 +1301,8 @@ export class Game {
       ['colossus', 'lancer', 'bomber', 'tank', 'artillery', 'walker', 'bomber'],
     ][tech.tier]
     const factories = own.filter(u => u.kind === 'factory')
+    const troops = own.filter(u => u.kind !== 'commander' && DEFS[u.kind].speed && DEFS[u.kind].damage)
+    let remaining = level.armyLimit - troops.length - factories.reduce((n, f) => n + f.queue.filter(k => DEFS[k].damage).length, 0)
     // Long distances leave time to claim metal well beyond the starting base.
     const frontier = WIDTH > 450
     const engineers = own.filter(u => u.kind === 'engineer')
@@ -1239,9 +1311,10 @@ export class Game {
     let flakNeeded = enemies.filter(u => DEFS[u.kind].air).length - count('flak')
       - factories.reduce((n, f) => n + f.queue.filter(k => k === 'flak').length, 0)
     for (const f of factories) {
-      if (f.queue.length < 2) {
-        const kind = flakNeeded > 0 ? 'flak' : crew-- > 0 ? 'engineer' : design(mix[bot.trained++ % mix.length])
+      if (f.queue.length < 2 && (remaining > 0 || crew > 0)) {
+        const kind = flakNeeded > 0 && remaining > 0 ? 'flak' : crew-- > 0 ? 'engineer' : design(mix[bot.trained++ % mix.length])
         issue(f, { type: 'produce', kind })
+        if (DEFS[kind].damage) remaining--
         if (kind === 'flak') flakNeeded--
       }
       if (!f.rally) issue(f, { type: 'rally', x: base.x - 15, z: base.z + 3 })
@@ -1285,12 +1358,11 @@ export class Game {
         else if (distance(commander, base) > 6) issue(commander, { type: 'move', ...base })
       }
     }
-    const reserve = own.filter(u => u.kind !== 'commander' && DEFS[u.kind].speed && DEFS[u.kind].damage &&
-      (!u.orders.length || u.orders[0].type === 'move'))
+    const reserve = troops.filter(u => !u.orders.length || u.orders[0].type === 'move')
     if (raid) {
       for (const u of reserve) issue(u, { type: 'attackMove', ...position(raid) })
-    } else if (this.time >= bot.wave && reserve.length >= 3) {
-      const force = reserve.slice(0, Math.min(4 + bot.waveCount * 2, 14))
+    } else if (this.time >= bot.wave && reserve.length >= Math.min(3, level.initialSize)) {
+      const force = reserve.slice(0, Math.min(level.initialSize + bot.waveCount * level.growth, level.maxSize))
       // If the opposing base has fallen but its commander escaped, track
       // sightings and sweep the map instead of reading its hidden location.
       const sweep = (bot.waveCount * 7) % 20
@@ -1298,7 +1370,7 @@ export class Game {
         { x: WIDTH * (0.5 + sweep % 5) / 5, z: HEIGHT * (0.5 + Math.floor(sweep / 5)) / 4 }
       this.command(1, { ids: force.map(u => u.id), type: 'attackMove', ...position(goal) })
       bot.waveCount++
-      bot.wave = this.time + 42
+      bot.wave = this.time + level.interval
     }
   }
 
@@ -1308,18 +1380,20 @@ export class Game {
     this.ticks++
     this.events = this.events.filter(e => this.time - e.at <= 0.4)
     this.wrecks = this.wrecks.filter(w => this.time - w.at < 240)
-    if (this.bot) this.computer()
+    const practice = this.bot?.difficulty === 'practice'
+    if (this.bot && !practice) this.computer()
     this.nav.startStep()
     const tasks = [[], []]
     for (const u of this.units) {
-      if (u.progress < 1 || u.hp <= 0) continue
+      if (u.progress < 1 || u.hp <= 0 || (practice && u.team === 1)) continue
       const x = u.x, z = u.z
       this.act(u, dt, tasks[u.team])
       u.vx = (u.x - x) / dt
       u.vz = (u.z - z) / dt
     }
     this.separate()
-    for (let team = 0; team <= 1; team++) this.economy(team, dt, tasks[team])
+    this.economy(0, dt, tasks[0])
+    if (!practice) this.economy(1, dt, tasks[1])
     this.advanceShells(dt)
     this.losses()
     this.updateVision()
@@ -1337,7 +1411,9 @@ export class Game {
       units.push({
         id, kind, team: u.team, x, z, yaw, turretYaw, hp, shield, progress,
         xp: Math.floor(xp), rank, kills,
-        ...(own && u.progress === 1 ? { metalRate: u.metalRate, energyRate: u.energyRate, enabled: u.enabled } : {}),
+        ...(own && u.progress === 1 ? {
+          metalRate: u.metalRate, energyRate: u.energyRate, enabled: u.enabled, selfDefense: u.selfDefense,
+        } : {}),
         queue: own ? [...u.queue] : [], production: own ? u.production : 0,
         orders: own ? u.orders.map(o => ({ ...o })) : [],
         ...(own && u.rally ? { rally: { ...u.rally } } : {}),

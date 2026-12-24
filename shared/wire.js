@@ -7,8 +7,11 @@ const NUMBERS = [
 const EXTRA = 1 << NUMBERS.length
 const tidy = (value, places = 100) => Math.round(value * places) / places
 // Orders, queues and other irregular fields travel as one JSON value.
-const extras = u => u.orders.length || u.queue.length || u.rally || u.enabled !== undefined
-  ? JSON.stringify([u.orders.map(o => o.x === undefined ? o : { ...o, x: tidy(o.x, 10), z: tidy(o.z, 10) }), u.queue, u.rally, u.enabled]) : ''
+function extras(u) {
+  if (!u.orders.length && !u.queue.length && !u.rally && u.enabled === undefined && u.selfDefense === undefined) return ''
+  const orders = u.orders.map(o => o.x === undefined ? o : { ...o, x: tidy(o.x, 10), z: tidy(o.z, 10) })
+  return JSON.stringify([orders, u.queue, u.rally, u.enabled, u.selfDefense])
+}
 
 export class Encoder {
   units = new Map()
@@ -100,10 +103,11 @@ export class Decoder {
   unit({ id, kind, team }, numbers, extra) {
     const view = { id, kind, team }
     NUMBERS.forEach(([key, scale], i) => { if (numbers[i] !== null) view[key] = numbers[i] / scale })
-    const [orders, queue, rally, enabled] = extra || [[], []]
+    const [orders, queue, rally, enabled, selfDefense] = extra || [[], []]
     Object.assign(view, { orders, queue })
     if (rally) view.rally = rally
     if (enabled !== undefined && enabled !== null) view.enabled = enabled
+    if (typeof selfDefense === 'boolean') view.selfDefense = selfDefense
     return { view, numbers, extra }
   }
 }

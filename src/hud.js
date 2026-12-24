@@ -38,10 +38,18 @@ export const actions={
   reclaim:['Reclaim','C','Salvage a wreck for metal'],
   rally:['Rally','G','Set a rally point for new units'],
   cancel:['Cancel','X','Cancel the last unit in the production queue'],
-  toggle:['Power','O','Switch converters on or off']
+  toggle:['Power','O','Switch converters on or off'],
+  selfDefense:['Defend','Z','Self-defense']
 }
 export function selected(state){
   return state.snap.units.filter(u=>state.selection.has(u.id)&&u.team===state.team)
+}
+function defenseButton(setting){
+  if(!setting)return ''
+  const label=setting==='mixed'?'Mixed':setting==='true'?'On':'Off'
+  const tip=setting==='true'?'Hold fire unless ordered to attack':'Enable automatic fire and defend against attackers'
+  return `<button data-action="selfDefense" aria-label="Self-defense" aria-pressed="${setting}"
+    data-tip="${tip} · Z">Defend <b>${label}</b></button>`
 }
 let lastPanel='',lastQueue='',lastSystems='',timerId
 export function toast(message){
@@ -104,7 +112,8 @@ function renderExperience(unit){
 
 function renderSystems(state,force){
   const {snap}=state,{tech}=snap,r=snap.resources,box=$('#systems'),button=$('#tech')
-  $('#mission span').textContent=FACTIONS[snap.factions[state.team]].short+' · Destroy the enemy Commander'
+  const objective=!state.online&&state.difficulty==='practice'?'Enemy holds fire':'Destroy the enemy Commander'
+  $('#mission span').textContent=FACTIONS[snap.factions[state.team]].short+' · '+objective
   button.querySelector('span').textContent='Tech '+roman[tech.tier]
   button.querySelector('b').textContent=tech.researching?Math.floor(tech.progress*100)+'%':''
   button.classList.toggle('active',!!state.panel)
@@ -173,7 +182,10 @@ export function renderHUD(state,view,force=false){
   const page=book?state.page[book]:0
   const cards=book?(leader?BUILD:roster(snap.factions[state.team])).slice(page*PAGE,page*PAGE+PAGE):[]
   const converters=list.filter(a=>a.kind==='converter')
-  const panel=[state.team,snap.factions[state.team],list.map(a=>a.id),u?.progress===1,mode,!!fab?.queue.length,page,snap.tech.tier,one?[u.rank,u.kills]:'',converters.map(a=>a.enabled)].join('/')
+  const armed=list.filter(a=>a.selfDefense!==undefined)
+  const defending=armed.filter(a=>a.selfDefense).length
+  const defense=!armed.length?'':!defending?'false':defending===armed.length?'true':'mixed'
+  const panel=[state.team,snap.factions[state.team],list.map(a=>a.id),u?.progress===1,mode,!!fab?.queue.length,page,snap.tech.tier,one?[u.rank,u.kills]:'',converters.map(a=>a.enabled),defense].join('/')
   const images=view.images(state.team,snap.factions[state.team])
   if(force||panel!==lastPanel){
     lastPanel=panel
@@ -209,7 +221,7 @@ export function renderHUD(state,view,force=false){
     }
     const enabled={move:mobile,attackMove:combat,patrol:mobile,stop:mobile||fab,repair:leader,reclaim:leader,rally:fab,cancel:fab?.queue.length,toggle:converters.length}
     const cmds=fab?['rally','stop','cancel']:converters.length===list.length&&u?['toggle']:['move','attackMove','patrol','stop','repair','reclaim']
-    orders.innerHTML=title('crosshair','Orders')+'<div class="orders">'+cmds.map(k=>
+    orders.innerHTML=title('crosshair','Orders',defenseButton(defense))+'<div class="orders">'+cmds.map(k=>
       '<button class="order '+(mode===k?'active':'')+'" data-action="'+k+'" data-tip="'+(fab&&k==='stop'?'Clear rally point':actions[k][2])+' · '+actions[k][1]+'"'+(enabled[k]?'':' disabled')+'>'+key(actions[k][1])+icon(k)+'<span>'+actions[k][0]+'</span></button>').join('')+'</div>'
   }
   if(u){

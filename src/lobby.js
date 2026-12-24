@@ -1,7 +1,7 @@
 import { $, icon, timeText, toast } from './hud.js'
 import { Network } from './network.js'
 import { MAPS } from '../shared/map.js'
-import { FACTIONS } from '../shared/defs.js'
+import { DIFFICULTIES, FACTIONS } from '../shared/defs.js'
 import { chart } from './atlas.js'
 
 const button=(id,symbol,text,style='standard')=>'<button class="'+style+'" id="'+id+'">'+icon(symbol)+text+'</button>'
@@ -16,6 +16,7 @@ export class Lobby {
     $('#menu').onclick=()=>this.menu()
     $('#help').onclick=()=>this.help()
     $('#battlefield').onclick=()=>{if(!game.online)this.battlefields()}
+    $('#difficulty').onclick=()=>this.difficulty()
     $('#sound').onclick=()=>{
       const on=!game.sound.enabled
       game.sound.setEnabled(on)
@@ -55,11 +56,14 @@ export class Lobby {
     this.dialog('settings','Ironwake','Game menu',
       '<p>'+(live?'Online match in progress. The battle continues while this menu is open.':'Skirmish paused · '+this.game.field.name)+'</p><div class="stack">'+
       button('resume','play','Resume','cyan')+button('controls','keyboard','Controls')+
-      (live?button('surrender','exit','Surrender'):button('change-field','mountain','New battle')+button('multi','users','Multiplayer')+button('restart','restart','Restart skirmish'))+'</div>')
+      (live?button('surrender','exit','Surrender'):
+        button('change-difficulty','crosshair','AI difficulty · '+DIFFICULTIES[this.game.difficulty].name)+
+        button('change-field','mountain','New battle')+button('multi','users','Multiplayer')+button('restart','restart','Restart skirmish'))+'</div>')
     $('#resume').onclick=()=>this.hide()
     $('#controls').onclick=()=>this.help(()=>this.menu())
     if(live)$('#surrender').onclick=()=>this.confirm(true)
     else{
+      $('#change-difficulty').onclick=()=>this.difficulty(()=>this.menu())
       $('#change-field').onclick=()=>this.battlefields(()=>this.menu())
       $('#multi').onclick=()=>this.multiplayer()
       $('#restart').onclick=()=>this.game.started?this.confirm(false):this.game.solo()
@@ -85,6 +89,7 @@ export class Lobby {
         ['Pan the camera','Arrows / middle drag'],
         ['Zoom / expand map','Scroll / Tab'],
         ['Find Commander / select army','F / B'],
+        ['Toggle self-defense','Z'],
         ['Research / resource flow','U / I'],
         ['Switch build or production tab','V'],
         ['Save / recall a group','Ctrl + 1–9 / 1–9'],
@@ -94,6 +99,35 @@ export class Lobby {
       '<p>Build a research lab from the Industry tab. Research unlocks new factory units and power systems. Combat units gain experience for damage and kills. Gold deposits yield more metal.</p>'+
       '<p>On touchscreens, tap a unit then a destination, drag to pan, and pinch to zoom.</p>'+button('back','arrow','Back','cyan'),back)
     $('#back').onclick=back
+  }
+  difficultyOptions(){
+    const choices=Object.entries(DIFFICULTIES).map(([id,level])=>
+      '<button data-level="'+id+'" aria-pressed="false">'+level.name+'</button>')
+    return '<div class="difficulty-options" role="group" aria-label="AI difficulty">'+choices.join('')+
+      '</div><p id="difficulty-info" aria-live="polite"></p>'
+  }
+  bindDifficulty(){
+    const options=this.modal.querySelectorAll('[data-level]')
+    const choose=id=>{
+      for(const option of options)option.setAttribute('aria-pressed',String(option.dataset.level===id))
+      $('#difficulty-info').textContent=DIFFICULTIES[id].description
+    }
+    for(const option of options)option.onclick=()=>{
+      choose(option.dataset.level)
+      this.game.sound.play('click')
+    }
+    choose(this.game.difficulty)
+    return ()=>this.modal.querySelector('[data-level][aria-pressed=true]').dataset.level
+  }
+  difficulty(back=()=>this.hide()){
+    this.dialog('crosshair','Solo skirmish','AI difficulty',this.difficultyOptions()+
+      '<div class="buttons">'+button('back','close','Cancel')+button('apply','check','Apply','cyan')+'</div>',back)
+    const selected=this.bindDifficulty()
+    $('#back').onclick=back
+    $('#apply').onclick=()=>{
+      this.game.setDifficulty(selected())
+      this.hide()
+    }
   }
   mapOptions(){
     return '<div id="map-options">'+Object.values(MAPS).map(m=>
@@ -129,14 +163,15 @@ export class Lobby {
     choose(this.game.field.id)
   }
   battlefields(back=()=>this.hide()){
-    this.dialog('mountain','Solo skirmish','Battlefield and faction',
-      this.mapOptions()+'<p id="map-intel"></p>'+
+    this.dialog('mountain','Solo skirmish','New battle',
+      '<h2>AI difficulty</h2>'+this.difficultyOptions()+this.mapOptions()+'<p id="map-intel"></p>'+
       (this.game.started?'<p>Starting a new battle ends the current skirmish.</p>':'')+
       '<div class="buttons">'+button('back','close','Back')+button('begin','play','Start skirmish','cyan')+'</div>',back)
     $('.dialog').classList.add('map-dialog')
+    const selected=this.bindDifficulty()
     this.bindMaps()
     $('#back').onclick=back
-    $('#begin').onclick=()=>this.game.solo(this.mapChoice)
+    $('#begin').onclick=()=>this.game.solo(this.mapChoice,selected())
   }
   multiplayer(code=''){
     const ended=this.game.snap.winner!==null

@@ -50,6 +50,15 @@ The check loads the browser assets, joins two temporary players to a fresh priva
 
 ## Command your forces
 
+Choose **AI** in the top-left corner or **Game menu → AI difficulty** to change the opponent during a solo skirmish. You can also choose a difficulty when starting a new battle. The browser remembers your selection.
+
+| Difficulty | Enemy behavior |
+| --- | --- |
+| Practice | The enemy stays idle and holds fire, even if attacked. Build, research and test your troops at your own pace. |
+| Easy (default) | The first two-unit raid leaves after three minutes. Later raids arrive roughly 90 seconds apart and grow to five units. |
+| Normal | The original opponent sends four units after about a minute and attacks every 42 seconds when troops are available. |
+| Hard | The first raid leaves after about 30 seconds. The enemy sends larger groups roughly every 26 seconds. |
+
 The solo skirmish waits for your first order. Select the Commander and build an extractor on the nearby silver deposit. Select the factory to queue Bastion tanks, then add Longbow artillery and a spotter. Use a turret to defend the river approach while the army assembles.
 
 | Action | Control |
@@ -58,6 +67,7 @@ The solo skirmish waits for your first order. Select the Commander and build an 
 | Add or remove units from a selection | Shift + click |
 | Move, attack a visible enemy, repair an ally or reclaim a wreck | Right-click |
 | Attack while advancing | A, then click terrain or the minimap |
+| Toggle self-defense for selected armed units | Z or **Defend** in Orders |
 | Build a structure or train a unit | Select a builder or factory and use Q, W, E, R or T |
 | Switch build or production tab | V |
 | Open research / resource flow | U / I |
@@ -71,6 +81,8 @@ The solo skirmish waits for your first order. Select the Commander and build an 
 | Pan and zoom | Arrow keys, middle drag or minimap. Scroll or use + and − |
 | Expand minimap / show help | Tab / H |
 | Cancel targeting or open menu / pause solo | Esc / Space |
+
+Armed units start with **Defend** on. They fire automatically and prioritize visible attackers they can hit. Idle troops can move up to 24 units from their post to return fire, then come back when the threat passes. Movement and work orders take priority. With **Defend** off, units hold fire until given an Attack or Attack Move order. Selecting a group with mixed settings and pressing **Defend** enables it for all selected armed units.
 
 On touchscreens, tap an ally and then tap terrain or an enemy. Drag to pan, pinch to zoom, and use the order buttons for specific actions.
 

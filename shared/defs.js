@@ -1,5 +1,27 @@
 import { MAPS } from './map.js'
 
+export const DIFFICULTIES = {
+  practice: {
+    name: 'Practice', description: 'The enemy stays put and holds fire, even when attacked. Take as long as you like.',
+    firstWave: Infinity,
+  },
+  easy: {
+    name: 'Easy', description: 'Three minutes to prepare, then small, infrequent raids. The enemy starts research later.',
+    firstWave: 180, interval: 90, initialSize: 2, growth: 1, maxSize: 5,
+    thinkTime: 4, researchAfter: 240, armyLimit: 9,
+  },
+  normal: {
+    name: 'Normal', description: 'Raids start after about a minute and grow as the enemy expands and researches.',
+    firstWave: 52, interval: 42, initialSize: 4, growth: 2, maxSize: 14,
+    thinkTime: 2, researchAfter: 0, armyLimit: Infinity,
+  },
+  hard: {
+    name: 'Hard', description: 'Expect an attack after about 30 seconds, then larger, more frequent waves.',
+    firstWave: 30, interval: 26, initialSize: 6, growth: 3, maxSize: 18,
+    thinkTime: 1, researchAfter: 0, armyLimit: Infinity,
+  },
+}
+
 export const BUILD = ['extractor', 'generator', 'factory', 'turret', 'radar', 'lab', 'wind', 'depot', 'converter', 'fusion']
 export const TRAIN = ['scout', 'tank', 'artillery', 'drone', 'engineer', 'flak', 'walker', 'lancer', 'bomber', 'colossus']
 
