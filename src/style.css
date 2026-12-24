@@ -120,6 +120,7 @@ footer{bottom:var(--pad);padding:0 var(--pad);gap:var(--gap);align-items:flex-en
 .statline .letter{margin-left:auto}
 #hpbar{--fill:#67e696;height:6px}
 #production{flex:1;max-width:760px}
+#production:has(.facts){height:auto;min-height:var(--deck)}
 #commands{width:var(--action)}
 .cards,.orders,#groups{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;flex:1;min-height:0}
 .card,.order,#groups button{min-width:0;position:relative;gap:0;overflow:hidden}
@@ -283,7 +284,7 @@ p.waiting{display:flex;align-items:center;gap:9px;color:var(--green)}
   .logo,.resource .readout span,#supply .readout,#supply small{display:none}
   .gamebar{gap:4px}
   .gamebar .cyan,.gamebar .square{width:29px;height:32px}
-  footer{display:grid;grid-template-columns:var(--map) 1fr;grid-template-rows:auto var(--deck)}
+  footer{display:grid;grid-template-columns:var(--map) 1fr;grid-template-rows:auto auto}
   #production{grid-row:2;grid-column:1 / -1;width:100%}
   #commands{width:100%;height:114px}
   .card span{font-size:12px}
@@ -318,6 +319,11 @@ p.waiting{display:flex;align-items:center;gap:9px;color:var(--green)}
 .facts div{flex:1;min-width:0}
 .facts span{display:block;font-size:12px;color:var(--muted)}
 .facts b{font:700 16px/1.1 Rajdhani,sans-serif;white-space:nowrap}
+#unit-experience{--fill:var(--gold);margin-top:5px;flex:none}
+.xp-readout{display:flex;justify-content:space-between;gap:6px;align-items:baseline;font:700 14px/1.1 Rajdhani,sans-serif}
+.xp-readout b{color:var(--gold)}
+.xp-total{color:#cedce7;white-space:nowrap;font-variant-numeric:tabular-nums}
+#unit-experience .meter{height:3px;margin-top:2px}
 #metal,#energy{cursor:pointer}
 #tech b{color:var(--green);font-variant-numeric:tabular-nums}
 #tech b:empty{display:none}
@@ -364,7 +370,9 @@ p.waiting{display:flex;align-items:center;gap:9px;color:var(--green)}
 @media(max-width:780px),(max-height:570px){
   #tech{height:30px}#tech svg,.card .lock svg{display:none}
   .tabs button{font-size:11px;padding:2px 5px}
+  .facts{padding-top:3px}
   .facts span{font-size:10px}.facts b{font-size:13px}
+  .xp-readout{font-size:12px}
   #systems{right:var(--pad);top:calc(var(--bar) + 42px)}
 }
 @media(max-width:600px){

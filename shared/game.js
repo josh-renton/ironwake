@@ -50,6 +50,16 @@ class Heap {
 
   clear() { this.size = 0 }
 
+  reprioritize(rank) {
+    // Inserting into the rebuilt prefix leaves the unread suffix untouched.
+    const length = this.size
+    this.clear()
+    for (let i = 0; i < length; i++) {
+      const item = this.items[i]
+      this.push(item, rank(item))
+    }
+  }
+
   push(item, rank) {
     const { items, ranks } = this
     let i = this.size++
@@ -106,8 +116,54 @@ const BLOCK = 16
 // Cells each side may search per simulation step. Longer searches carry on in
 // the next step, so a march across a huge map never stalls the match.
 const SEARCH = 750
+// Completed routes live on units. Keep search state only while other units
+// are still asking for it, including followers that start a few ticks later.
+const SEARCH_IDLE_TICKS = 60
 // Lean towards the goal. Routes come out a little longer, but far quicker.
 const HASTE = 1.25
+const PAGE_SIZE = 256
+// A cell is unvisited (0) or points to one of nine positions around it.
+// Settled cells retain that direction so later units can read the route.
+const SETTLED = 16
+const PARENT_MASK = 15
+const ROOT = 5
+
+class RouteSearch {
+  pages = []
+  heap = new Heap()
+  job = null
+
+  page(index) {
+    return this.pages[index] ??= {
+      state: new Uint8Array(PAGE_SIZE), cost: new Float32Array(PAGE_SIZE),
+    }
+  }
+
+  clear() {
+    this.pages = []
+    this.heap.clear()
+    this.heap.items.length = 0
+    this.heap.ranks.length = 0
+    this.job = null
+  }
+
+  start(cell) {
+    this.clear()
+    if (cell < 0) return
+    this.page(Math.floor(cell / PAGE_SIZE)).state[cell % PAGE_SIZE] = ROOT
+    this.heap.push(cell, 0)
+  }
+
+  settled(cell) {
+    return this.pages[Math.floor(cell / PAGE_SIZE)]?.state[cell % PAGE_SIZE] >= SETTLED
+  }
+
+  parent(cell, columns) {
+    const state = this.pages[Math.floor(cell / PAGE_SIZE)].state[cell % PAGE_SIZE]
+    const parent = (state & PARENT_MASK) - 1
+    return cell + (Math.floor(parent / 3) - 1) * columns + parent % 3 - 1
+  }
+}
 
 class Navigation {
   constructor(map) {
@@ -116,15 +172,11 @@ class Navigation {
     this.obstacles = []
     this.version = 0
     // Each side has its own search, so neither can hold up the other.
-    const { CELLS } = this.field
-    const search = () => ({
-      prev: new Int32Array(CELLS), cost: new Float32Array(CELLS), seen: new Int32Array(CELLS),
-      stamp: 0, heap: new Heap(), job: null,
-    })
-    this.searches = [search(), search()]
+    this.searches = [new RouteSearch(), new RouteSearch()]
     // The latest destinations of each side, searched backwards so that any
     // number of units can read their own way there from the same result.
-    this.trees = [[search(), search()], [search(), search()]]
+    this.trees = [[new RouteSearch(), new RouteSearch()], [new RouteSearch(), new RouteSearch()]]
+    this.workspaces = [...this.searches, ...this.trees.flat()]
     this.tick = 0
     this.recent = []
     this.blocks = new Map()
@@ -134,6 +186,7 @@ class Navigation {
   update(units) {
     const { COLS, ROWS, cells, terrain, water } = this.field
     this.version++
+    for (const search of this.workspaces) search.clear()
     this.diagonals = [new Map(), new Map()]
     this.obstacles = units.filter(u => !DEFS[u.kind].speed)
     this.recent = []
@@ -156,6 +209,14 @@ class Navigation {
           if (distance(cells[i], u) <= r) this.grids[0][i] = this.grids[1][i] = 1
         }
       }
+    }
+  }
+
+  startStep() {
+    this.budget[0] = this.budget[1] = SEARCH
+    this.tick++
+    for (const search of this.workspaces) {
+      if (search.job && this.tick - search.job.tick > SEARCH_IDLE_TICKS) search.clear()
     }
   }
 
@@ -215,13 +276,16 @@ class Navigation {
     const { radius, air, hover } = DEFS[u.kind]
     if (air || this.line(u, goal, radius, undefined, hover)) return [goal]
     const team = u.team ?? 0
-    const tree = this.tree(u, goal, team)
-    if (!tree) return null
-    const { job: plan } = tree
-    plan.target = this.entry(u)
-    plan.tick = this.tick
-    if (tree.seen[plan.target] !== -plan.stamp && !this.explore(plan, tree, team)) return null
-    if (tree.seen[plan.target] === -plan.stamp) return this.budget[team] > 0 ? this.descend(u, goal, tree, team) : null
+    if (this.budget[team] <= 0) return null
+    const entry = this.entry(u)
+    const tree = this.tree(u, goal, entry, team)
+    if (tree) {
+      const { job: plan } = tree
+      plan.target = entry
+      plan.tick = this.tick
+      if (!tree.settled(entry) && !this.explore(plan, tree, team)) return null
+      if (tree.settled(entry)) return this.budget[team] > 0 ? this.descend(u, goal, tree, team) : null
+    }
     // Nothing leads there, so get as close as possible instead.
     const shared = this.follow(u, goal, radius, hover)
     if (shared) return shared
@@ -229,58 +293,46 @@ class Navigation {
     // the unit being served has died or no longer needs its route.
     const search = this.searches[team]
     let { job } = search
-    if (job && (job.version !== this.version || this.tick - job.tick > 1 ||
-        job.unit === u && distance(job.goal, goal) > 8)) job = search.job = null
+    if (job && (this.tick - job.tick > 1 || job.unit === u && distance(job.goal, goal) > 8)) job = null
     if (job ? job.unit !== u : this.budget[team] <= 0) return null
-    job ??= search.job = this.begin(u, goal, search)
+    job ??= search.job = this.begin(u, goal, entry, search)
     job.tick = this.tick
     if (!this.explore(job, search, team)) return null
-    search.job = null
-    return this.trace(u, goal, job, search)
+    const points = this.trace(u, goal, job, search)
+    search.clear()
+    return points
   }
 
   // Find the search that serves this journey, or start one in a free place.
-  tree(u, goal, team) {
+  tree(u, goal, entry, team) {
     const { hover } = DEFS[u.kind], trees = this.trees[team]
-    const live = trees.filter(t => t.job?.version === this.version)
     // Units on a long trip may share a destination near their own. The last
     // stretch always leads to the exact spot.
     const trip = distance(u, goal), reach = trip > 80 ? Math.min(100, trip / 2) : 0.5
-    const match = live.find(t => t.job.hover === hover && distance(t.job.goal, goal) <= reach &&
-      (t.job.settled || distance(t.job.from, u) < 120))
+    const matching = trees.filter(t => t.job?.hover === hover && distance(t.job.goal, goal) <= reach)
+    const match = matching.find(t => t.settled(entry)) ?? matching[0]
     if (match) return match
-    if (this.budget[team] <= 0) return null
-    const free = trees.find(t => !live.includes(t)) ??
-      live.filter(t => t.job.settled || this.tick - t.job.tick > 1).sort((a, b) => a.job.tick - b.job.tick)[0]
+    const free = trees.find(t => !t.job) ??
+      trees.filter(t => t.job.settled || this.tick - t.job.tick > 1).sort((a, b) => a.job.tick - b.job.tick)[0]
     if (!free) return null
-    const { cells } = this.field, grid = this.grids[+hover]
-    const root = cells.indexOf(this.nearest(goal, grid))
-    if (root >= 0) this.plant(free, root)
+    const { cells } = this.field
+    const nearest = this.nearest(goal, this.grids[+hover])
+    const root = nearest === goal ? -1 : this.cellAt(nearest)
+    free.start(root)
     free.job = {
-      goal: position(goal), from: position(u), aim: cells[this.entry(u)], version: this.version, hover, root,
-      stamp: free.stamp, turns: new Map(), tree: true, best: Infinity,
+      goal: position(goal), aim: cells[entry], hover, root,
+      turns: new Map(), tree: true, best: Infinity,
     }
     return free
   }
 
-  plant(search, start) {
-    const { prev, cost, seen, heap } = search
-    const stamp = ++search.stamp
-    heap.clear()
-    prev[start] = start
-    cost[start] = 0
-    seen[start] = stamp
-    heap.push(start, 0)
-    return stamp
-  }
-
   // Follow a tree towards its root, joining the straightened route of an
   // earlier unit at the first turn they have in common.
-  descend(u, goal, { prev, job }, team) {
-    const { radius, hover } = DEFS[u.kind], { cells } = this.field
+  descend(u, goal, search, team) {
+    const { job } = search, { radius, hover } = DEFS[u.kind], { cells, COLS } = this.field
     const path = [], ids = []
     let rest = null
-    for (let i = job.target; ; i = prev[i]) {
+    for (let i = job.target; ; i = search.parent(i, COLS)) {
       path.push(cells[i])
       ids.push(i)
       const known = job.turns.get(i)
@@ -302,7 +354,7 @@ class Navigation {
   entry(u) {
     const { radius, hover } = DEFS[u.kind]
     const grid = this.grids[+hover], { COLS, cells } = this.field
-    const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE)
+    const origin = this.cellAt(u)
     let start = origin
     // A small vehicle may hug a cliff more closely than the common grid.
     // Find a reachable entry point instead of stranding it off the grid.
@@ -323,58 +375,76 @@ class Navigation {
     return start
   }
 
-  begin(u, goal, search) {
-    const { hover } = DEFS[u.kind], { COLS } = this.field
-    const origin = Math.floor(u.z / TILE) * COLS + Math.floor(u.x / TILE), start = this.entry(u)
+  cellAt(p) {
+    const { COLS, ROWS } = this.field
+    const col = clamp(Math.floor(p.x / TILE), 0, COLS - 1)
+    const row = clamp(Math.floor(p.z / TILE), 0, ROWS - 1)
+    return row * COLS + col
+  }
+
+  begin(u, goal, start, search) {
+    const { hover } = DEFS[u.kind]
     // Aim for open ground beside a cliff or building instead of its center.
     const aim = this.nearest(goal, this.grids[+hover])
-    const stamp = this.plant(search, start)
-    return { unit: u, from: position(u), goal: position(goal), version: this.version, hover, origin, start, aim, stamp, end: start, best: Infinity }
+    search.start(start)
+    return { unit: u, from: position(u), goal: position(goal), hover, origin: this.cellAt(u), start, aim, end: start, best: Infinity }
   }
 
   // Returns true once the route is settled, or false when the budget runs out.
-  explore(job, { prev, cost, seen, heap }, team) {
-    const { hover, aim, stamp } = job
+  explore(job, search, team) {
+    const { heap } = search, { hover } = job
     const grid = this.grids[+hover], diagonals = this.diagonals[+hover]
     const { COLS, CELLS, cells } = this.field
     const gap = i => {
-      const dx = Math.abs(cells[i].x - aim.x) / TILE, dz = Math.abs(cells[i].z - aim.z) / TILE
+      const dx = Math.abs(cells[i].x - job.aim.x) / TILE, dz = Math.abs(cells[i].z - job.aim.z) / TILE
       return Math.max(dx, dz) + 0.414 * Math.min(dx, dz)
+    }
+    // Aim the remaining search at the next waiting unit. Keep the routes
+    // already found and reorder the frontier at most once per step.
+    if (job.tree && job.aim !== cells[job.target] && job.aimTick !== this.tick) {
+      job.aim = cells[job.target]
+      job.aimTick = this.tick
+      heap.reprioritize(i => search.page(Math.floor(i / PAGE_SIZE)).cost[i % PAGE_SIZE] + HASTE * gap(i))
     }
     // Track the closest reachable cell so an order across an impassable
     // barrier still moves the group to its edge. Diagonals can't cut corners.
     while (heap.size) {
-      if (job.tree && seen[job.target] === -stamp) {
-        job.settled = true
-        return true
-      }
       if (this.budget[team] <= 0) return false
       const i = heap.pop()
-      if (seen[i] === -stamp) continue
+      const { state, cost } = search.page(Math.floor(i / PAGE_SIZE)), offset = i % PAGE_SIZE
+      if (state[offset] >= SETTLED) continue
       this.budget[team]--
-      seen[i] = -stamp
+      state[offset] |= SETTLED
       const left = gap(i)
       if (left < job.best) {
         job.best = left
         job.end = i
         if (left < 0.75 && !job.tree) return true
       }
-      for (let dz = -COLS; dz <= COLS; dz += COLS) {
+      const col = i % COLS
+      for (let dz = -1; dz <= 1; dz++) {
+        const row = dz * COLS
         for (let dx = -1; dx <= 1; dx++) {
-          const j = i + dz + dx
-          if (grid[j] || seen[j] === -stamp) continue
-          const total = cost[i] + (dx && dz ? 1.414 : 1)
-          if (seen[j] === stamp && total >= cost[j]) continue
-          if (dx && dz && (grid[i + dx] || grid[i + dz])) {
+          const j = i + row + dx
+          if (j < 0 || j >= CELLS || col + dx < 0 || col + dx >= COLS || grid[j]) continue
+          const page = search.page(Math.floor(j / PAGE_SIZE)), next = j % PAGE_SIZE
+          const previous = page.state[next]
+          const total = cost[offset] + (dx && dz ? 1.414 : 1)
+          if (previous >= SETTLED || (previous && total >= page.cost[next])) continue
+          if (dx && dz && (grid[i + dx] || grid[i + row])) {
             const key = i * CELLS + j
             if (!diagonals.has(key)) diagonals.set(key, this.line(cells[i], cells[j], clearance, 0, hover))
             if (!diagonals.get(key)) continue
           }
-          seen[j] = stamp
-          cost[j] = total
-          prev[j] = i
+          // Store the direction back to the parent in the low four bits.
+          page.state[next] = (1 - dz) * 3 + (1 - dx) + 1
+          page.cost[next] = total
           heap.push(j, total + HASTE * gap(j))
         }
+      }
+      if (job.tree && i === job.target) {
+        job.settled = true
+        return true
       }
     }
     job.settled = true
@@ -409,10 +479,10 @@ class Navigation {
   }
 
   // Turn the searched cells into a few straight legs.
-  trace(u, goal, { from: began, hover, origin, start, end }, { prev }) {
-    const { radius } = DEFS[u.kind], { cells } = this.field
+  trace(u, goal, { from: began, hover, origin, start, end }, search) {
+    const { radius } = DEFS[u.kind], { cells, COLS } = this.field
     const path = []
-    for (let i = end; i !== start; i = prev[i]) path.push(cells[i])
+    for (let i = end; i !== start; i = search.parent(i, COLS)) path.push(cells[i])
     if (start !== origin) path.push(cells[start])
     // The unit may have rolled on while its route was being worked out.
     if (distance(u, began) > 0.5) path.push(began)
@@ -880,12 +950,18 @@ export class Game {
       const next = TECH[tech.tier + 1]
       tasks.push({ rate: researchSpeed(this.labs(team)) / next.time, metal: next.metal, energy: next.energy, research: true })
     }
+    const completeAt = 1 - 1e-9
     let availableSlots = r.cap - r.count
     for (const u of this.units) {
       if (u.team !== team || !u.queue.length || availableSlots <= 0) continue
       const d = DEFS[u.queue[0]]
-      tasks.push({ target: u, rate: 1 / d.time, metal: d.metal, energy: d.energy, produce: true })
-      if (u.production + dt / d.time >= 1) availableSlots--
+      const rate = 1 / d.time
+      // A finished unit can wait inside a blocked factory without drawing
+      // resources or preventing another factory from using the last slot.
+      const exit = u.production + rate * dt >= completeAt ? this.exit(u, d, u.yaw) : null
+      if (exit) availableSlots--
+      const remainingRate = (1 - u.production) / dt
+      tasks.push({ target: u, rate: Math.min(rate, remainingRate), metal: d.metal, energy: d.energy, produce: true, exit })
     }
     r.metalDemand = r.energyDemand = 0
     for (const t of tasks) {
@@ -918,7 +994,7 @@ export class Game {
       if (t.research) {
         amount = Math.min(1 - tech.progress, amount)
         tech.progress += amount
-        if (tech.progress >= 1 - 1e-9) {
+        if (tech.progress >= completeAt) {
           tech.tier++
           tech.researching = false
           tech.progress = 0
@@ -926,17 +1002,12 @@ export class Game {
       } else if (t.produce) {
         amount = Math.min(1 - u.production, amount)
         u.production += amount
-        if (u.production >= 1 - 1e-9) {
-          const kind = u.queue[0]
-          const p = this.exit(u, DEFS[kind], u.yaw)
-          if (p) {
-            const unit = this.add(kind, team, p.x, p.z, u.yaw)
-            if (u.rally) unit.orders.push({ type: 'move', ...u.rally })
-            this.event('built', unit)
-            u.production = 0
-            u.queue.shift()
-            r.count++
-          }
+        if (u.production >= completeAt && t.exit && r.count < r.cap) {
+          const unit = this.add(u.queue.shift(), team, t.exit.x, t.exit.z, u.yaw)
+          if (u.rally) unit.orders.push({ type: 'move', ...u.rally })
+          this.event('built', unit)
+          u.production = 0
+          r.count++
         }
       } else if (t.repair) {
         amount = Math.min(DEFS[u.kind].hp - u.hp, amount)
@@ -946,7 +1017,7 @@ export class Game {
         amount = Math.min(1 - u.progress, amount)
         u.progress += amount
         u.hp = Math.min(d.hp, u.hp + amount * d.hp)
-        if (amount > 0 && u.progress >= 1 - 1e-9) {
+        if (amount > 0 && u.progress >= completeAt) {
           u.progress = 1
           if (u.kind === 'depot') this.updateStorage(team, 1)
           this.event('built', u)
@@ -1238,8 +1309,7 @@ export class Game {
     this.events = this.events.filter(e => this.time - e.at <= 0.4)
     this.wrecks = this.wrecks.filter(w => this.time - w.at < 240)
     if (this.bot) this.computer()
-    this.nav.budget = [SEARCH, SEARCH]
-    this.nav.tick++
+    this.nav.startStep()
     const tasks = [[], []]
     for (const u of this.units) {
       if (u.progress < 1 || u.hp <= 0) continue

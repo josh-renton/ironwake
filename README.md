@@ -115,6 +115,8 @@ npm run test:browser
 
 The first suite covers simulation and loopback WebSocket behavior. The second builds the production client and uses isolated Chrome sessions to play solo, change battlefields, research, check a phone layout, and host, join, surrender and rematch online. It uses installed Chrome by default. Set `CHROME_PATH` for a different Chromium executable and `PREVIEW_DIR` to save screenshots. The Docker recipe is separate from these tests.
 
+Use **Run workflow** in the GitHub Actions tab to run the browser checks. A production deployment requires a push to `main` that passes the test job.
+
 ## Design references
 
 The [gameplay overview](https://en.wikipedia.org/wiki/Total_Annihilation#Gameplay) and [Core Prime mechanics guide](https://guide.coreprime.net/en/ta/mechanics/) informed the choice of RTS concepts, including continuous resource flow, salvage and sensor coverage. Ironwake has its own rules and assets.

@@ -267,6 +267,43 @@ test('a large army shares one search and arrives at its own places', () => {
   assert.ok(settled > 190, settled + ' of 200 settled')
 })
 
+test('units far apart get timely routes from a single move order', () => {
+  const g = new Game({ mapId: 'crown' })
+  const western = find(g, 'tank')
+  const eastern = g.add('tank', 0, 970, 705, 0)
+  const tanks = [western, eastern]
+  const starts = tanks.map(u => ({ x: u.x, z: u.z }))
+  assert.equal(g.command(0, { type: 'move', ids: tanks.map(u => u.id), x: 560, z: 410 }), null)
+  frames(g, 0.5)
+  for (const [i, tank] of tanks.entries()) {
+    assert.ok(tank.route && Math.hypot(tank.x - starts[i].x, tank.z - starts[i].z) > 1)
+  }
+})
+
+test('a shared route adapts to followers starting behind the first tank', () => {
+  for (const [x, z] of [[49, 782], [33, 749], [27, 713]]) {
+    const g = new Game({ mapId: 'crown' })
+    const leader = find(g, 'tank')
+    const follower = g.add('tank', 0, x, z, 0)
+    assert.equal(g.command(0, { type: 'move', ids: [leader.id, follower.id], x: 1016, z: 172 }), null)
+    frames(g, 1.5)
+    assert.ok(Math.hypot(follower.x - x, follower.z - z) > 0.5, 'waiting at ' + x + ',' + z)
+  }
+})
+
+test('navigation allocates search pages on demand and releases unused pages', () => {
+  const g = new Game({ mapId: 'crown' })
+  const pages = () => g.nav.workspaces.reduce((total, search) => total + search.pages.filter(Boolean).length, 0)
+  assert.equal(pages(), 0)
+  const tank = g.units.find(u => u.kind === 'tank' && u.team === 0)
+  assert.equal(g.command(0, { type: 'move', ids: [tank.id], x: 560, z: 410 }), null)
+  frames(g, 0.5)
+  assert.ok(tank.route && pages() > 0)
+  assert.equal(g.command(0, { type: 'stop', ids: [tank.id] }), null)
+  frames(g, 4)
+  assert.equal(pages(), 0)
+})
+
 test('a group sent onto a cliff gets places on open ground around it', () => {
   const g = new Game({ mapId: 'ember' })
   const cliff = g.map.cliffs.find(p => p.x > 40 && p.x < 150 && p.z > 60 && p.z < 230)
@@ -275,4 +312,54 @@ test('a group sent onto a cliff gets places on open ground around it', () => {
   const places = list.map(u => u.orders[0])
   for (const p of places) assert.ok(!g.map.blocked(p.x, p.z, DEFS.tank.radius), 'place on a cliff')
   assert.equal(new Set(places.map(p => p.x + ',' + p.z)).size, 16, 'two units share a place')
+})
+
+test('simultaneous factory completions share the final population slot', () => {
+  const g = new Game({ cap: 13 })
+  const first = find(g, 'factory')
+  const second = near(g, 'factory', -20, -55)
+  const count = () => g.units.filter(u => u.team === 0).length
+  assert.equal(count(), 12)
+  assert.equal(g.command(0, { type: 'produce', ids: [first.id, second.id], kind: 'engineer' }), null)
+
+  frames(g, DEFS.engineer.time)
+  assert.equal(count(), 13)
+  assert.equal(g.resources[0].count, 13)
+  assert.deepEqual(first.queue, [])
+  assert.deepEqual(second.queue, ['engineer'])
+
+  find(g, 'engineer').hp = 0
+  frames(g, 0.15)
+  assert.equal(count(), 13)
+  assert.equal(g.resources[0].count, 13)
+  assert.deepEqual(second.queue, [])
+})
+
+test('a factory with no exit leaves the last slot for another factory', () => {
+  const g = new Game({ mapId: 'crown', cap: 22 })
+  const blocked = g.add('factory', 0, 60, 665, 0)
+  const clear = g.add('factory', 0, 170, 715, 0)
+  const ring = []
+  for (let i = 0; i < 8; i++) {
+    const angle = i * Math.PI / 4 + Math.PI / 16
+    ring.push(g.add('lab', 0, blocked.x + 11.7 * Math.sin(angle), blocked.z + 11.7 * Math.cos(angle), 0))
+  }
+  g.nav.update(g.units)
+  assert.equal(g.exit(blocked, DEFS.engineer, 0), null)
+  assert.equal(g.command(0, { type: 'produce', ids: [blocked.id, clear.id], kind: 'engineer' }), null)
+  frames(g, DEFS.engineer.time + 1)
+  assert.equal(g.resources[0].count, 22)
+  assert.deepEqual(clear.queue, [])
+  assert.deepEqual(blocked.queue, ['engineer'])
+
+  // A free slot alone cannot release the blocked unit or charge for it twice.
+  find(g, 'engineer').hp = 0
+  frames(g, 0.2)
+  assert.equal(g.resources[0].count, 21)
+  assert.equal(g.resources[0].metalDemand, 0)
+  assert.equal(g.resources[0].energyDemand, 0)
+  ring[0].hp = 0
+  frames(g, 0.2)
+  assert.deepEqual(blocked.queue, [])
+  assert.equal(g.resources[0].count, 21)
 })

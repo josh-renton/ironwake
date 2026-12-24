@@ -74,14 +74,32 @@ export function initHUD(){
   document.addEventListener('pointerdown',()=>$('#tooltip').hidden=true)
 }
 
-// Weapon figures and service record for a single selected unit.
+// Weapon figures and kills for a single selected unit.
 function intel(u,d){
   if(!d.damage)return ''
-  const next=RANKS[u.rank+1]
   const facts=[['Damage',Math.round(d.damage*(1+.08*u.rank))+(d.twin?' × 2':'')],['Range',d.range],['Reload',(d.reload*(1-.05*u.rank)).toFixed(1)+'s'],
-    ['Kills',u.kills],['Rank',RANKS[u.rank].name]]
-  return '<div class="facts" data-tip="'+(next?next.name+' at '+next.xp+' XP: '+(RANKS[u.rank+1].description):RANKS[u.rank].description)+'">'+
+    ['Kills',u.kills]]
+  return '<div class="facts">'+
     facts.map(([k,v])=>'<div><span>'+k+'</span><b>'+v+'</b></div>').join('')+'</div>'
+}
+
+function renderExperience(unit){
+  const experience=$('#unit-experience')
+  const rank=RANKS[unit.rank], next=RANKS[unit.rank+1]
+  experience.querySelector('b').textContent=rank.name
+  const detail=next
+    ? `${fmt(unit.xp)} / ${fmt(next.xp)} XP · ${next.name}`
+    : `${fmt(unit.xp)} XP · Max rank`
+  experience.querySelector('.xp-total').textContent=detail
+  experience.dataset.tip=next ? `${next.name} · ${next.description}` : rank.description
+  const bar=experience.querySelector('.meter')
+  bar.hidden=!next
+  if(!next)return
+  bar.setAttribute('aria-valuemin',rank.xp)
+  bar.setAttribute('aria-valuemax',next.xp)
+  bar.setAttribute('aria-valuenow',unit.xp)
+  bar.setAttribute('aria-valuetext',detail)
+  bar.firstElementChild.style.width=`${100*(unit.xp-rank.xp)/(next.xp-rank.xp)}%`
 }
 
 function renderSystems(state,force){
@@ -148,6 +166,7 @@ export function renderHUD(state,view,force=false){
   warning.hidden=r.working>=.999&&r.count<r.cap
   warning.textContent=r.count>=r.cap?'Unit limit reached':'Low reserves · Production at '+Math.round(r.working*100)+'%'
   const list=selected(state),u=list[0],d=u&&DEFS[u.kind],one=list.length===1
+  const showsExperience=one&&u.progress===1&&d.damage>0
   const leader=list.find(a=>DEFS[a.kind].builder),fab=leader?null:list.find(a=>a.kind==='factory')
   const mobile=list.some(a=>DEFS[a.kind].speed),combat=list.some(a=>DEFS[a.kind].damage)
   const book=leader?'build':fab?'train':null
@@ -181,6 +200,13 @@ export function renderHUD(state,view,force=false){
       prod.innerHTML=title('layers','Unit group')+'<div id="groups">'+kinds.map(kind=>'<button data-group="'+kind+'" data-tip="Select '+DEFS[kind].name+'"><img alt=""><span>'+list.filter(a=>a.kind===kind).length+' × '+DEFS[kind].name+'</span></button>').join('')+'</div>'
       prod.querySelectorAll('img').forEach((img,i)=>img.src=images[kinds[i]])
     }
+    if(showsExperience){
+      prod.insertAdjacentHTML('beforeend', `
+        <div id="unit-experience">
+          <div class="xp-readout"><b></b><span class="xp-total"></span></div>
+          <div class="meter" role="progressbar" aria-label="Promotion progress"><span></span></div>
+        </div>`)
+    }
     const enabled={move:mobile,attackMove:combat,patrol:mobile,stop:mobile||fab,repair:leader,reclaim:leader,rally:fab,cancel:fab?.queue.length,toggle:converters.length}
     const cmds=fab?['rally','stop','cancel']:converters.length===list.length&&u?['toggle']:['move','attackMove','patrol','stop','repair','reclaim']
     orders.innerHTML=title('crosshair','Orders')+'<div class="orders">'+cmds.map(k=>
@@ -197,6 +223,7 @@ export function renderHUD(state,view,force=false){
     $('#selected em').textContent=!one?'Selected':u.progress<1?'Building '+Math.floor(100*u.progress)+'%':
       u.queue.length?'In production':u.kind==='converter'?(!u.enabled?'Switched off':u.metalRate?'Converting':'Standby'):actions[u.orders[0]?.type]?.[0]||({build:'Building',attack:'Attacking'}[u.orders[0]?.type])||(d.speed?'Idle':'Online')
   }
+  if(showsExperience)renderExperience(u)
   const q=$('#queue'),sig=[state.team,fab?.id,...(fab?.queue||[])].join(',')
   if(force||lastQueue!==sig){
     lastQueue=sig;q.hidden=!fab?.queue.length

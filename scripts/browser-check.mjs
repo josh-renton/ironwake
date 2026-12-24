@@ -119,7 +119,23 @@ async function battlefields() {
   assert.equal(await a.locator('[data-field=frost]').getAttribute('aria-pressed'),'true')
 }
 async function compact() {
-  const a=await player({width:390,height:844})
+  const a=await player()
+  // The Longbow's description wraps onto another line on a phone.
+  await a.mouse.click(450,235)
+  await a.locator('[data-kind=artillery]').click()
+  await a.locator('#supply b',{hasText:'12'}).waitFor({timeout:Math.max(45000,patience)})
+  await a.mouse.click(410,365)
+  await a.locator('#selection-focus strong',{hasText:'Longbow'}).waitFor()
+  await a.setViewportSize({width:390,height:844})
+  const meter=a.getByRole('progressbar',{name:'Promotion progress'})
+  await meter.waitFor()
+  const fits=await meter.evaluate(bar=>{
+    const rect=bar.getBoundingClientRect()
+    return rect.height>0 && rect.bottom<=Math.min(innerHeight,bar.closest('#production').getBoundingClientRect().bottom)
+  })
+  assert.ok(fits,'XP bar extends below the unit panel')
+  await picture(a,'phone-xp')
+  await a.keyboard.press('f')
   await a.locator('#tech').click()
   await a.locator('#systems').waitFor()
   await picture(a,'phone')
